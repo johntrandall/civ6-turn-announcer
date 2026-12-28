@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 MESSAGE_LOG = "net_message_debug.log"
 PLAYER_LIST_LOG = "GameCore.log"
@@ -38,6 +38,13 @@ _TURN_ACTIVE = re.compile(r"Player (\d+) set TurnActive ([01]),")
 _GAME_TURN = re.compile(r"Game Turn: (\d+)")
 _END_OF_TURN = "Turn Phase: End of Game Turn"
 _PLAYER_NAME = re.compile(r"m_playerID\((\d+)\).*NETWORK_NAME=Char\{([^@}]+)")
+# Only people complete turns; the host also lists each person once, at load, as PlayerSnapshotStatus.
+_HUMAN_COMMAND = re.compile(
+    r"GameCore (?:SEND|RECV \(\d+\)): (?:PlayerTurnComplete|GameTurnComplete|PlayerTurnUnready|PlayerSnapshotStatus): ePlayer=(\d+)"
+)
+# The game setup, one entry per player: PLAYER_<n>=TypedVariantMap(PLAYER_ID=Int(<n>), ... NETWORK_NAME=Char{name@...}
+_CONFIG_ENTRY = re.compile(r"PLAYER_(\d+)=TypedVariantMap\(")
+_NETWORK_NAME = re.compile(r"NETWORK_NAME=Char\{([^@}]+)")
 # Only this computer's own player produces SEND lines, so they identify who "you" are.
 _LOCAL_SEND = re.compile(r"GameCore SEND: \w+: (?:ePlayer|Unit=\d+, Owner)=(\d+)")
 # Lines in GameCore.log.
@@ -67,9 +74,15 @@ class Tracker:
     counts. ``everyone`` also reports the last two and the last one after this computer's player has
     finished (by default a finished player hears nothing until the next turn). Nothing is reported for a
     game with fewer than two humans unless ``single_player`` is set, so the program can be left running.
+
+    The humans come from the player list in GameCore.log when the game wrote one (``humans_from_list``).
+    A game loaded from a save writes no such list, so until one appears a player counts as a human once
+    net_message_debug.log shows them completing a turn or listed by the host as PlayerSnapshotStatus;
+    computer players do neither.
     """
 
     humans: set = field(default_factory=set)
+    humans_from_list: bool = False
     spoken_names: dict = field(default_factory=dict)
     everyone: bool = False
     single_player: bool = False
@@ -109,6 +122,10 @@ class Tracker:
         if match:
             self.turn = int(match.group(1))
             return []
+        match = _HUMAN_COMMAND.search(line)
+        if match and not self.humans_from_list:
+            # No player list (a game loaded from a save): only people complete turns.
+            self.humans.add(int(match.group(1)))
         match = _LOCAL_SEND.search(line)
         if match:
             self.local_player = int(match.group(1))
@@ -117,6 +134,14 @@ class Tracker:
             match = _PLAYER_NAME.search(line)
             if match:
                 self.names[int(match.group(1))] = match.group(2)
+        elif "NetGameConfig" in line:
+            # A loaded game sends every player's setup in one line; people's entries carry their network name.
+            starts = [(m.start(), int(m.group(1))) for m in _CONFIG_ENTRY.finditer(line)]
+            for index, (start, player) in enumerate(starts):
+                end = starts[index + 1][0] if index + 1 < len(starts) else len(line)
+                name = _NETWORK_NAME.search(line, start, end)
+                if name:
+                    self.names.setdefault(player, name.group(1))
         return []
 
     def _turn_active(self, player: int, value: int) -> list:
@@ -537,8 +562,10 @@ def read_lines(handle) -> Iterable[str]:
 
 
 def new_tracker(folder: Path, arguments) -> Tracker:
+    listed = read_humans(folder / PLAYER_LIST_LOG)
     tracker = Tracker(
-        humans=read_humans(folder / PLAYER_LIST_LOG),
+        humans=listed,
+        humans_from_list=bool(listed),
         spoken_names=dict(arguments.name),
         everyone=arguments.everyone,
         single_player=arguments.single_player,
@@ -591,7 +618,10 @@ def watch(folder: Path, arguments) -> None:
             for line in read_lines(handle):
                 if not tracker.humans or _END_OF_TURN in line:
                     # The player list is written once the game is set up, after this program may have started.
-                    tracker.humans = read_humans(folder / PLAYER_LIST_LOG) or tracker.humans
+                    listed = read_humans(folder / PLAYER_LIST_LOG)
+                    if listed:
+                        tracker.humans = listed
+                        tracker.humans_from_list = True
                 for event in tracker.feed(line):
                     deliver(event, arguments.mode, arguments.notify, dict(arguments.remote))
                 if arguments.player is not None:

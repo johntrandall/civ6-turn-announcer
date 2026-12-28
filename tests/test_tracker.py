@@ -288,5 +288,73 @@ class PlayerList(unittest.TestCase):
         self.assertEqual(read_humans(Path("/nonexistent/GameCore.log")), set())
 
 
+def turn_complete(player, sender=None):
+    """A person ending their turn: SEND from this computer, RECV (sender) from another."""
+    route = "SEND" if sender is None else f"RECV ({sender})"
+    return f"{STAMP}GameCore {route}: PlayerTurnComplete: ePlayer={player}, eReason=0xb6fa1284"
+
+
+def snapshot(player):
+    return f"{STAMP}GameCore RECV (0): PlayerSnapshotStatus: ePlayer={player}, status=1"
+
+
+def config_line(entries):
+    """A NetGameConfig line; entries: (player, network name or None for a computer player)."""
+    parts = []
+    for player, name in entries:
+        net = f", NETWORK_NAME=Char{{{name}@7656119000000000{player}}}" if name else ""
+        parts.append(f"PLAYER_{player}=TypedVariantMap(PLAYER_ID=Int({player}){net}, SLOT_STATUS=Int({3 if name else 1}))")
+    return f"{STAMP}Net RECV (0) :NetGameConfig : fromCloud(0), " + ", ".join(parts)
+
+
+class ResumedSave(unittest.TestCase):
+    """A game loaded from a save writes no player list to GameCore.log (seen 2026-12-27, turn 87)."""
+
+    def resumed_tracker(self):
+        tracker = Tracker()  # no player list
+        tracker.feed(config_line([(0, "Alba"), (1, "Bruno"), (4, None), (5, "Left_Early")]))
+        for player in (0, 1, 2, 3):
+            tracker.feed(snapshot(player))
+        tracker.feed(local_send(3))
+        return tracker
+
+    def test_players_the_host_lists_count_as_humans(self):
+        tracker = self.resumed_tracker()
+        self.assertEqual(tracker.humans, {0, 1, 2, 3})
+        self.assertEqual(texts(start_turn(tracker, 88)), ["Turn 88"])
+
+    def test_a_named_player_who_left_is_not_a_human(self):
+        # Player 5 has a network name in the setup but the slot is now a computer player's.
+        tracker = self.resumed_tracker()
+        self.assertNotIn(5, tracker.humans)
+        self.assertEqual(tracker.label(5), "Left_Early")
+
+    def test_names_come_from_the_game_setup(self):
+        tracker = self.resumed_tracker()
+        self.assertEqual(tracker.label(1), "Bruno")
+        self.assertEqual(tracker.label(2), "Player 2")
+
+    def test_completing_a_turn_makes_a_player_a_human(self):
+        tracker = Tracker()
+        tracker.feed(turn_complete(1, sender=1))
+        tracker.feed(turn_complete(3))
+        self.assertEqual(tracker.humans, {1, 3})
+
+    def test_last_two_reported_in_a_resumed_game(self):
+        tracker = self.resumed_tracker()
+        start_turn(tracker, 88)
+        events = []
+        for player in (0, 2):
+            events += tracker.feed(active(player, 0))
+        self.assertEqual(kinds(events), [TWO_LEFT])
+        self.assertEqual(texts(events), ["Bruno and you are left"])
+
+    def test_a_player_list_wins(self):
+        tracker = Tracker(humans={0, 1}, humans_from_list=True)
+        tracker.feed(snapshot(2))
+        tracker.feed(turn_complete(3))
+        self.assertEqual(tracker.humans, {0, 1})
+
+
 if __name__ == "__main__":
     unittest.main()

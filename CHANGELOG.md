@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1 (2026-12-27)
+
+- Games loaded from a save now work. Such a game writes no player list to `GameCore.log`, so 0.4.0 found no human players and stayed silent. The program now also learns who the people are from `net_message_debug.log`: the host lists each one when the game loads, and only people complete turns. A player who has left, whose slot a computer player took over, is not counted.
+- Player names are also read from the game setup a loaded game sends (`NetGameConfig`), so other players are named rather than numbered.
+
 ## 0.4.0 (2026-11-26)
 
 - One Mac for the whole household: `--remote PLAYER=user@host` (or a `[remote]` section in the settings file) speaks each player's alerts on that player's own Mac over ssh. A player who runs the program on their own Mac is left to their own copy.
