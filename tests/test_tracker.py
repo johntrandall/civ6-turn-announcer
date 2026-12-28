@@ -295,7 +295,7 @@ def turn_complete(player, sender=None):
 
 
 def snapshot(player):
-    return f"{STAMP}GameCore RECV (0): PlayerSnapshotStatus: ePlayer={player}, status=1"
+    return f"{STAMP}GameCore RECV (0): PlayerSnapshotStatus: ePlayer={player}, snapShotProcessed=1, snapShotType=2"
 
 
 def config_line(entries):
@@ -348,6 +348,20 @@ class ResumedSave(unittest.TestCase):
             events += tracker.feed(active(player, 0))
         self.assertEqual(kinds(events), [TWO_LEFT])
         self.assertEqual(texts(events), ["Bruno and you are left"])
+
+    def test_the_host_listing_every_player_is_not_you(self):
+        # On the host of a loaded game the snapshot lines are SENDs, one per player.
+        tracker = Tracker()
+        for player in (0, 1, 2, 3):
+            tracker.feed(f"{STAMP}GameCore SEND: PlayerSnapshotStatus: ePlayer={player}, snapShotProcessed=1, snapShotType=2")
+        self.assertIsNone(tracker.local_player)
+        tracker.feed(turn_complete(0))
+        self.assertEqual(tracker.local_player, 0)
+
+    def test_a_name_cut_off_at_the_end_of_the_line_is_skipped(self):
+        tracker = Tracker()
+        tracker.feed(f"{STAMP}Net RECV (0) :NetGameConfig : fromCloud(0), PLAYER_1=TypedVariantMap(PLAYER_ID=Int(1), NETWORK_NAME=Char{{Bru")
+        self.assertEqual(tracker.label(1), "Player 1")
 
     def test_a_player_list_wins(self):
         tracker = Tracker(humans={0, 1}, humans_from_list=True)

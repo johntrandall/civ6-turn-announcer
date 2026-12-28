@@ -1,9 +1,15 @@
 # Changelog
 
+## 0.4.2 (2026-12-27)
+
+- On the computer hosting a loaded game, "you" could be taken to be the last player in the host's list of players until you made a move; the host's player list no longer counts as your own command.
+- If the game's player list disappears while the program runs (a saved game loaded in the same game session), the previous game's players are dropped and this game's are learned from their turns.
+- A player name cut off by the game's line-length limit is no longer used.
+
 ## 0.4.1 (2026-12-27)
 
-- Games loaded from a save now work. Such a game writes no player list to `GameCore.log`, so 0.4.0 found no human players and stayed silent. The program now also learns who the people are from `net_message_debug.log`: the host lists each one when the game loads, and only people complete turns. A player who has left, whose slot a computer player took over, is not counted.
-- Player names are also read from the game setup a loaded game sends (`NetGameConfig`), so other players are named rather than numbered.
+- Games loaded from a save now work. Such a game writes no player list to `GameCore.log`, so 0.4.0 found no human players and stayed silent. The program now also learns who the people are from `net_message_debug.log`: the host lists each one when the game loads, and only people complete turns. A player who had left before the game was loaded, whose slot a computer player took over, is not counted.
+- Player names are also read from the game setup a loaded game sends (`NetGameConfig`), when the log includes them; the game cuts that line off, so some players may still be numbered.
 
 ## 0.4.0 (2026-11-26)
 

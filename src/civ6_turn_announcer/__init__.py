@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 
 MESSAGE_LOG = "net_message_debug.log"
 PLAYER_LIST_LOG = "GameCore.log"
@@ -46,7 +46,8 @@ _HUMAN_COMMAND = re.compile(
 _CONFIG_ENTRY = re.compile(r"PLAYER_(\d+)=TypedVariantMap\(")
 _NETWORK_NAME = re.compile(r"NETWORK_NAME=Char\{([^@}]+)")
 # Only this computer's own player produces SEND lines, so they identify who "you" are.
-_LOCAL_SEND = re.compile(r"GameCore SEND: \w+: (?:ePlayer|Unit=\d+, Owner)=(\d+)")
+# The host also SENDs PlayerSnapshotStatus for every player when a saved game loads, so that one is not "you".
+_LOCAL_SEND = re.compile(r"GameCore SEND: (?!PlayerSnapshotStatus)\w+: (?:ePlayer|Unit=\d+, Owner)=(\d+)")
 # Lines in GameCore.log.
 _SLOT_STATUS = re.compile(r"Player (\d+): .*SlotStatus - (\w+)")
 
@@ -140,7 +141,8 @@ class Tracker:
             for index, (start, player) in enumerate(starts):
                 end = starts[index + 1][0] if index + 1 < len(starts) else len(line)
                 name = _NETWORK_NAME.search(line, start, end)
-                if name:
+                # The game cuts this line off at about 32 KB; a name that runs to the cut is partial, so skip it.
+                if name and name.end() < len(line.rstrip("\r\n")):
                     self.names.setdefault(player, name.group(1))
         return []
 
@@ -622,6 +624,11 @@ def watch(folder: Path, arguments) -> None:
                     if listed:
                         tracker.humans = listed
                         tracker.humans_from_list = True
+                    elif tracker.humans_from_list and _END_OF_TURN in line:
+                        # The list went away (GameCore.log rewritten, e.g. a save loaded in the same game session):
+                        # drop the old game's players and learn this game's from their turn commands again.
+                        tracker.humans = set()
+                        tracker.humans_from_list = False
                 for event in tracker.feed(line):
                     deliver(event, arguments.mode, arguments.notify, dict(arguments.remote))
                 if arguments.player is not None:
