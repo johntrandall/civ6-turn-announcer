@@ -415,24 +415,83 @@ class MenuBarChoices(unittest.TestCase):
                 self.assertFalse(program.wants_menu_bar(arguments))
 
 
-class LoginItem(unittest.TestCase):
-    def test_files_name_the_bundle_and_start_the_command(self):
+class MacApp(unittest.TestCase):
+    def test_files_name_the_app_and_start_the_command(self):
         import plistlib
 
-        from civ6_turn_announcer import APP_NAME, BUNDLE_ID, login_item_files
+        from civ6_turn_announcer import APP_NAME, BUNDLE_ID, __version__, app_files, login_agent
 
         app = Path("/Applications") / f"{APP_NAME}.app"
-        files = login_item_files("/opt/tools/it's here/civ6-turn-announcer", app)
+        files = app_files("/opt/tools/it's here/civ6-turn-announcer", app)
         info = plistlib.loads(files[app / "Contents" / "Info.plist"])
-        agent = plistlib.loads(files["agent"])
-        launcher_path = app / "Contents" / "MacOS" / info["CFBundleExecutable"]
         self.assertEqual(info["CFBundleIdentifier"], BUNDLE_ID)
         self.assertEqual(info["CFBundleName"], APP_NAME)
-        self.assertEqual(agent["ProgramArguments"], [str(launcher_path)])
+        self.assertEqual(info["CFBundleShortVersionString"], __version__)
+        self.assertTrue(info["LSUIElement"])
+        self.assertNotIn("LSBackgroundOnly", info)
+        launch = files[app / "Contents" / "Resources" / "launch.sh"].decode("utf-8")
+        self.assertTrue(launch.startswith("#!/bin/sh\n"))
+        self.assertIn("exec '/opt/tools/it'\\''s here/civ6-turn-announcer' --app >>", launch)
+        agent = plistlib.loads(login_agent(app))
+        self.assertEqual(agent["ProgramArguments"], ["/usr/bin/open", "-g", str(app)])
         self.assertEqual(agent["AssociatedBundleIdentifiers"], [BUNDLE_ID])
-        launcher = files[launcher_path].decode("utf-8")
-        self.assertTrue(launcher.startswith("#!/bin/sh\n"))
-        self.assertIn("exec '/opt/tools/it'\\''s here/civ6-turn-announcer' >>", launcher)
+        self.assertTrue(agent["RunAtLoad"])
+        self.assertNotIn("KeepAlive", agent)  # Quit means quit
+
+    def test_start_at_login_is_one_file_for_this_user(self):
+        from unittest import mock
+
+        import civ6_turn_announcer as program
+
+        app = Path.home() / "Applications" / f"{program.APP_NAME}.app"
+        (app / "Contents").mkdir(parents=True)
+        (app / "Contents" / "Info.plist").write_bytes(b"")
+        try:
+            with mock.patch.object(program, "_launchctl", return_value=0) as launchctl, mock.patch.object(
+                program, "app_places", return_value=[app]
+            ), mock.patch.object(program, "_SYSTEM_AGENT", Path("/nonexistent/agent.plist")):
+                self.assertEqual(program.start_at_login_state(), "off")
+                self.assertTrue(program.set_start_at_login(True))
+                self.assertEqual(program.start_at_login_state(), "on")
+                self.assertFalse(launchctl.called)  # switching it on starts nothing now; the app is already open
+                self.assertFalse(program.set_start_at_login(False))
+                self.assertEqual(program.start_at_login_state(), "off")
+                self.assertFalse(program.user_agent_path().exists())
+        finally:
+            import shutil
+
+            shutil.rmtree(app)
+
+    def test_a_second_copy_of_the_app_steps_aside_and_the_first_run_switches_login_on(self):
+        from unittest import mock
+
+        import civ6_turn_announcer as program
+
+        with mock.patch.object(program, "find_app", return_value=None), mock.patch.object(
+            program, "set_start_at_login"
+        ) as switch, mock.patch.object(program, "start_at_login_state", return_value="off"):
+            first = program.begin_app_run()
+            try:
+                switch.assert_called_once_with(True)
+                with self.assertRaises(program.AlreadyRunning):
+                    program.begin_app_run()
+            finally:
+                first.close()
+            again = program.begin_app_run()
+            again.close()
+            switch.assert_called_once_with(True)  # only the first time: a later "off" is the user's choice
+
+    def test_quit_in_the_menu_stops_the_program(self):
+        from unittest import mock
+
+        import civ6_turn_announcer as program
+
+        arguments = program.build_parser().parse_args([])
+        menu_bar = program.MenuBar(arguments, [])
+        menu_bar.process = mock.Mock()
+        menu_bar.process.poll.return_value = program.QUIT_STATUS
+        with self.assertRaises(program.QuitRequested):
+            menu_bar.poll()
 
 
 class PlayerList(unittest.TestCase):

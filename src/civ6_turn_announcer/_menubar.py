@@ -1,4 +1,4 @@
-"""The macOS menu bar item: a volume slider and an on/off switch for each kind of alert.
+"""The macOS menu bar item: a volume slider, an on/off switch for each kind of alert, Start at login, and Quit.
 
 It runs as its own process, started by the program that follows the game (see ``MenuBar`` in the package).
 Each choice is written to a small file that the other process reads, so the two share nothing else.
@@ -25,11 +25,15 @@ from civ6_turn_announcer import (
     NEW_TURN,
     ONE_LEFT,
     ONLY_YOU,
+    QUIT_STATUS,
     TWO_LEFT,
     __version__,
     chime,
+    find_app,
     save_menu_choices,
+    set_start_at_login,
     speak,
+    start_at_login_state,
 )
 
 KIND_TITLES = {
@@ -175,9 +179,25 @@ def build(arguments, path: Path) -> dict:
         except Exception as error:
             print(f"menu bar: {error}", flush=True)
 
-    # One small class whose three methods are the functions above. The references are kept for as long as
+    def on_login(_self, _command, sender) -> None:
+        try:
+            on = set_start_at_login(start_at_login_state() != "on")
+            send(sender, "setState:", 1 if on else 0, types=[c_long])
+        except Exception as error:
+            print(f"menu bar: {error}", flush=True)
+
+    def on_quit(_self, _command, _sender) -> None:
+        os._exit(QUIT_STATUS)  # the program that started this item reads the status and stops too
+
+    # One small class whose methods are the functions above. The references are kept for as long as
     # the item lives; AppKit holds only the addresses.
-    actions = {"volumeChanged:": _ACTION(on_volume), "kindClicked:": _ACTION(on_kind), "testClicked:": _ACTION(on_test)}
+    actions = {
+        "volumeChanged:": _ACTION(on_volume),
+        "kindClicked:": _ACTION(on_kind),
+        "testClicked:": _ACTION(on_test),
+        "loginClicked:": _ACTION(on_login),
+        "quitClicked:": _ACTION(on_quit),
+    }
     target_class = objc.lib.objc_allocateClassPair(objc.cls("NSObject"), b"Civ6TurnAnnouncerMenuTarget", 0)
     for selector, function in actions.items():
         objc.lib.class_addMethod(target_class, objc.sel(selector), ctypes.cast(function, c_void_p), b"v@:@")
@@ -229,12 +249,20 @@ def build(arguments, path: Path) -> dict:
     send(holder, "addSubview:", slider, types=[c_void_p])
     slider_item = add_item("Volume slider")
     send(slider_item, "setView:", holder, types=[c_void_p])
+    send(slider_item, "setEnabled:", True, types=[c_bool])  # a switched-off item would not pass clicks to its slider
     add_separator()
     add_item("Say when")
     for kind in choices.kinds:
         add_item(KIND_TITLES[kind], "kindClicked:", _KIND_TAG + KINDS.index(kind), choices.is_on(kind))
     add_separator()
     add_item("Play a test alert", "testClicked:")
+    add_separator()
+    login = start_at_login_state()
+    if login == "computer":
+        add_item("Start at login (set for this Mac)", on=True)  # shown, not changeable by one user
+    elif login == "on" or find_app() is not None:
+        add_item("Start at login", "loginClicked:", on=login == "on")
+    add_item(f"Quit {APP_NAME}", "quitClicked:")
 
     status_bar = send(objc.cls("NSStatusBar"), "systemStatusBar")
     status_item = send(status_bar, "statusItemWithLength:", -1.0, types=[c_double])  # -1: as wide as its content

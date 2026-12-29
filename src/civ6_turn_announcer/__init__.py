@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 MESSAGE_LOG = "net_message_debug.log"
 PLAYER_LIST_LOG = "GameCore.log"
@@ -274,7 +274,7 @@ def find_log_folder(explicit: Optional[str]) -> Path:
     )
 
 
-def wait_for_log_folder(explicit: Optional[str]) -> Path:
+def wait_for_log_folder(explicit: Optional[str], tick=None) -> Path:
     """Like find_log_folder, but waits for the game to write its log instead of stopping.
 
     This is what lets the program run all the time, started at login, before any game exists.
@@ -287,7 +287,10 @@ def wait_for_log_folder(explicit: Optional[str]) -> Path:
             if not said:
                 print(f"No {MESSAGE_LOG} yet. Waiting for a multiplayer game to start.", flush=True)
                 said = True
-            time.sleep(5)
+            for _ in range(20):
+                if tick:
+                    tick()  # keeps the menu bar item going while there is no game yet
+                time.sleep(0.25)
 
 
 SYSTEM_CONFIG = Path("/Library/Application Support/civ6-turn-announcer/config.ini")
@@ -406,126 +409,236 @@ def apply_config(arguments) -> None:
     apply_menu_choices(arguments, load_menu_choices(menu_choices_path()), starting=True)
 
 
-# --- macOS login item ---------------------------------------------------------------------------------
+# --- the macOS app ------------------------------------------------------------------------------------
 #
-# A bare launchd job shows up in System Settings > Login Items as "sh" or "python". Pointing the job at a
-# small app bundle, and naming that bundle in AssociatedBundleIdentifiers, makes macOS list it by name.
+# On a Mac the program is an ordinary menu bar app, "Civ VI Turn Announcer", which the user opens and quits.
+# The app is a small folder this program writes; it is not downloaded, so macOS does not hold it back.
+#
+# Its executable is a few lines of C (launcher.c, compiled when the app is installed) that start this program
+# and stay as its parent. That is what makes macOS list the menu bar item and the login item under the app's
+# name: a shell script in that place, or one that replaces itself with Python, is listed as "sh" or "Python".
 
 APP_NAME = "Civ VI Turn Announcer"
 BUNDLE_ID = "io.github.johntrandall.civ6-turn-announcer"
+QUIT_STATUS = 86  # how the menu bar item says "the user chose Quit" when it ends
 _LSREGISTER = (
     "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 )
+_SYSTEM_AGENT = Path("/Library/LaunchAgents") / f"{BUNDLE_ID}.plist"
 
 
-def login_item_paths(system: bool) -> tuple:
-    """(app bundle, launch agent plist) for one user, or for every user of the computer."""
-    if system:
-        return Path("/Applications") / f"{APP_NAME}.app", Path("/Library/LaunchAgents") / f"{BUNDLE_ID}.plist"
-    home = Path.home()
-    return home / "Applications" / f"{APP_NAME}.app", home / "Library" / "LaunchAgents" / f"{BUNDLE_ID}.plist"
+def app_places() -> list:
+    """Where the app may be: for every user of the computer, then for this user only."""
+    return [Path("/Applications") / f"{APP_NAME}.app", Path.home() / "Applications" / f"{APP_NAME}.app"]
 
 
-def login_item_files(command: str, app: Path) -> dict:
-    """The files of the login item, as {path: bytes}. Pure, so it can be tested."""
-    executable = app / "Contents" / "MacOS" / "civ6-turn-announcer-launcher"
+def find_app() -> Optional[Path]:
+    for app in app_places():
+        if (app / "Contents" / "Info.plist").exists():
+            return app
+    return None
+
+
+def user_agent_path() -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / f"{BUNDLE_ID}.plist"
+
+
+def app_files(command: str, app: Path) -> dict:
+    """The app's files that are plain text, as {path: bytes}. Pure, so it can be tested."""
+    quoted = command.replace("'", "'\\''")
     info = {
         "CFBundleIdentifier": BUNDLE_ID,
         "CFBundleName": APP_NAME,
         "CFBundleDisplayName": APP_NAME,
-        "CFBundleExecutable": executable.name,
+        "CFBundleExecutable": "civ6-turn-announcer-launcher",
+        "CFBundleIconFile": "AppIcon",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": __version__,
+        "CFBundleVersion": __version__,
         "CFBundleInfoDictionaryVersion": "6.0",
-        "LSBackgroundOnly": True,
+        "LSUIElement": True,  # a menu bar app: no Dock icon, no menu of its own
+        "LSMinimumSystemVersion": "11.0",
     }
-    quoted = command.replace("'", "'\\''")
-    launcher = (
+    launch = (
         "#!/bin/sh\n"
-        "# Started at login by the launch agent. Output goes to the user's Logs folder.\n"
+        "# Started by the app. Output goes to the user's Logs folder.\n"
         'mkdir -p "$HOME/Library/Logs"\n'
-        f"exec '{quoted}' >> \"$HOME/Library/Logs/civ6-turn-announcer.log\" 2>&1\n"
+        f"exec '{quoted}' --app >> \"$HOME/Library/Logs/civ6-turn-announcer.log\" 2>&1\n"
     )
-    agent = {
-        "Label": BUNDLE_ID,
-        "ProgramArguments": [str(executable)],
-        "AssociatedBundleIdentifiers": [BUNDLE_ID],
-        "RunAtLoad": True,
-        "KeepAlive": True,
-        "ThrottleInterval": 30,
-        "LimitLoadToSessionType": "Aqua",
-    }
     return {
         app / "Contents" / "Info.plist": plistlib.dumps(info),
-        executable: launcher.encode("utf-8"),
-        "agent": plistlib.dumps(agent),
+        app / "Contents" / "Resources" / "launch.sh": launch.encode("utf-8"),
     }
+
+
+def login_agent(app: Path) -> bytes:
+    """The launch agent that opens the app once at login. It does not keep it running: Quit means quit."""
+    return plistlib.dumps(
+        {
+            "Label": BUNDLE_ID,
+            "ProgramArguments": ["/usr/bin/open", "-g", str(app)],
+            "AssociatedBundleIdentifiers": [BUNDLE_ID],
+            "RunAtLoad": True,
+            "LimitLoadToSessionType": "Aqua",
+        }
+    )
+
+
+def _compile_launcher(target: Path) -> bool:
+    """Compile launcher.c into the app. False when this Mac has no compiler; the app then uses a shell script."""
+    source = Path(__file__).with_name("launcher.c")
+    try:
+        # Without the developer tools, /usr/bin/cc only puts an "install the tools" window on the screen.
+        tools = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True).stdout.strip()
+        if not tools or not Path(tools).exists() or not source.exists():
+            return False
+        for architectures in (["-arch", "arm64", "-arch", "x86_64"], []):
+            command = ["/usr/bin/cc", "-Os", *architectures, "-mmacosx-version-min=11.0", "-o", str(target), str(source)]
+            if subprocess.run(command, capture_output=True).returncode == 0:
+                return True
+    except OSError:
+        pass
+    return False
 
 
 def _launchctl(*arguments: str) -> int:
     return subprocess.run(["launchctl", *arguments], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
 
 
-def _console_uid() -> Optional[int]:
-    """The user at the screen, or None when nobody is logged in there."""
-    try:
-        uid = os.stat("/dev/console").st_uid
-    except OSError:
-        return None
-    return uid or None
-
-
-def install_login_item(system: bool, command: Optional[str]) -> int:
-    if platform.system() != "Darwin":
-        raise SystemExit("--install-login-item is for macOS. On other systems, start the command from your own startup tools.")
-    command = command or shutil.which("civ6-turn-announcer")
-    if not command:
-        raise SystemExit("Could not find the civ6-turn-announcer command on PATH. Pass --command /full/path/to/it.")
-    command = str(Path(command).absolute())
-    app, agent_path = login_item_paths(system)
-    files = login_item_files(command, app)
-    try:
-        for path, content in files.items():
-            path = agent_path if path == "agent" else path
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(content)
-            path.chmod(0o755 if path.parent.name == "MacOS" else 0o644)
-    except PermissionError as error:
-        raise SystemExit(f"{error}\nInstalling for every user of this computer needs sudo.")
+def write_app(app: Path, command: str) -> bool:
+    """Write the app folder. Returns whether the launcher was compiled (and so the app is listed by name)."""
+    for path, content in app_files(command, app).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        path.chmod(0o755 if path.suffix == ".sh" else 0o644)
+    icon = Path(__file__).with_name("AppIcon.icns")
+    if icon.exists():
+        shutil.copyfile(icon, app / "Contents" / "Resources" / "AppIcon.icns")
+    executable = app / "Contents" / "MacOS" / "civ6-turn-announcer-launcher"
+    executable.parent.mkdir(parents=True, exist_ok=True)
+    partial = executable.with_name(executable.name + ".partial")
+    compiled = _compile_launcher(partial)
+    if not compiled:
+        partial.write_text('#!/bin/sh\nexec /bin/sh "$(dirname "$0")/../Resources/launch.sh"\n', encoding="utf-8")
+    partial.chmod(0o755)
+    os.replace(partial, executable)
     if shutil.which("codesign"):
         subprocess.run(["codesign", "--force", "--sign", "-", str(app)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if os.path.exists(_LSREGISTER):
         subprocess.run([_LSREGISTER, "-f", str(app)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    uid = _console_uid() if system else os.getuid()
-    if uid is not None:
-        _launchctl("bootout", f"gui/{uid}/{BUNDLE_ID}")
-        started = _launchctl("bootstrap", f"gui/{uid}", str(agent_path)) == 0
-    else:
-        started = False
+    return compiled
+
+
+def _own_command(command: Optional[str]) -> str:
+    command = command or shutil.which("civ6-turn-announcer")
+    if not command:
+        raise SystemExit("Could not find the civ6-turn-announcer command on PATH. Pass --command /full/path/to/it.")
+    return str(Path(command).absolute())
+
+
+def install_app(command: Optional[str]) -> int:
+    if platform.system() != "Darwin":
+        raise SystemExit("--install-app is for macOS. On other systems, run the command in a terminal.")
+    command = _own_command(command)
+    everyone, mine = app_places()
+    app = everyone if os.access(everyone if everyone.exists() else everyone.parent, os.W_OK) else mine
+    try:
+        compiled = write_app(app, command)
+    except PermissionError as error:
+        raise SystemExit(f"{error}\nCould not write {app}.")
+    # Coming from a version before 0.6.0: stop the old job that macOS kept restarting, drop a second copy of
+    # the app, and turn the old login item into the new kind, which only opens the app.
+    if os.getuid() != 0:
+        _launchctl("bootout", f"gui/{os.getuid()}/{BUNDLE_ID}")
+    if app == everyone and (mine / "Contents" / "Info.plist").exists():
+        shutil.rmtree(mine, ignore_errors=True)
+    if user_agent_path().exists():
+        set_start_at_login(True)
     print(f"Installed {app}")
-    print(f"Installed {agent_path}")
-    print("It is running now." if started else "It starts at the next login.")
-    print(f'It appears in System Settings > General > Login Items as "{APP_NAME}".')
+    print(f'Open "{APP_NAME}" from Applications, Launchpad, or Spotlight; a megaphone appears in the menu bar.')
+    print('Its menu has "Start at login" (on the first time it runs) and "Quit".')
+    if not compiled:
+        print('No compiler on this Mac, so macOS will list its menu bar item as "Python". It works the same.')
     print("Its output goes to ~/Library/Logs/civ6-turn-announcer.log")
     return 0
 
 
-def uninstall_login_item(system: bool) -> int:
+def uninstall_app() -> int:
     if platform.system() != "Darwin":
-        raise SystemExit("--uninstall-login-item is for macOS.")
-    app, agent_path = login_item_paths(system)
-    uid = _console_uid() if system else os.getuid()
-    if uid is not None:
-        _launchctl("bootout", f"gui/{uid}/{BUNDLE_ID}")
-    try:
-        if agent_path.exists():
-            agent_path.unlink()
+        raise SystemExit("--uninstall-app is for macOS.")
+    set_start_at_login(False)
+    removed = []
+    for app in app_places():
         if app.exists():
-            shutil.rmtree(app)
-    except PermissionError as error:
-        raise SystemExit(f"{error}\nRemoving the computer-wide login item needs sudo.")
-    print(f"Removed {agent_path} and {app}")
+            try:
+                shutil.rmtree(app)
+                removed.append(str(app))
+            except PermissionError as error:
+                raise SystemExit(f"{error}\nRemoving {app} needs sudo.")
+    print(f"Removed {', '.join(removed)}" if removed else "The app was not installed.")
+    print("If it is running, choose Quit from its menu.")
     return 0
+
+
+def start_at_login_state() -> str:
+    """"on", "off", or "computer" when it is set for every user of this Mac (which one user cannot change)."""
+    if user_agent_path().exists():
+        return "on"
+    return "computer" if _SYSTEM_AGENT.exists() else "off"
+
+
+def set_start_at_login(on: bool) -> bool:
+    """Switch this user's "Start at login". Returns whether it is on afterwards."""
+    path = user_agent_path()
+    if on:
+        app = find_app()
+        if app is None:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(login_agent(app))
+        return True
+    if path.exists():
+        path.unlink()
+    _launchctl("bootout", f"gui/{os.getuid()}/{BUNDLE_ID}")
+    return False
+
+
+def _first_run_marker() -> Path:
+    return Path.home() / ".config" / "civ6-turn-announcer" / "start-at-login-offered"
+
+
+class AlreadyRunning(Exception):
+    pass
+
+
+def begin_app_run() -> object:
+    """What the app does when opened: make sure it is the only copy, and on its first run for this user
+    switch "Start at login" on. Returns the lock, which must be kept for as long as the program runs."""
+    import fcntl
+
+    folder = Path.home() / ".config" / "civ6-turn-announcer"
+    folder.mkdir(parents=True, exist_ok=True)
+    lock = open(folder / "app.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        raise AlreadyRunning()
+    app = find_app()
+    try:
+        if app is not None and os.access(app, os.W_OK):
+            with open(app / "Contents" / "Info.plist", "rb") as handle:
+                installed = plistlib.load(handle).get("CFBundleShortVersionString")
+            if installed != __version__ and shutil.which("civ6-turn-announcer"):
+                write_app(app, _own_command(None))  # the command was upgraded: bring the app's own files along
+    except (OSError, ValueError, SystemExit):
+        pass
+    marker = _first_run_marker()
+    if not marker.exists():
+        if start_at_login_state() == "off":
+            set_start_at_login(True)
+        marker.write_text("Start at login was switched on once, the first time the app ran. This file stops it being done again.\n")
+    return lock
 
 
 # --- alerts -----------------------------------------------------------------------------------------
@@ -668,6 +781,10 @@ def wants_menu_bar(arguments) -> bool:
     return platform.system() == "Darwin" and not arguments.no_menu_bar and "SSH_CONNECTION" not in os.environ
 
 
+class QuitRequested(KeyboardInterrupt):
+    """The person chose Quit in the menu bar, or the app that started this program has gone."""
+
+
 class MenuBar:
     """Keeps the menu bar item running and picks up what is chosen there.
 
@@ -692,6 +809,8 @@ class MenuBar:
 
     def poll(self) -> None:
         now = time.monotonic()
+        if self.process is not None and self.process.poll() == QUIT_STATUS:
+            raise QuitRequested()
         if (self.process is None or self.process.poll() is not None) and self.starts < 5:
             if self.starts == 0 or now - self.last_start > 60:
                 self.starts += 1
@@ -765,7 +884,7 @@ def describe(tracker: Tracker) -> str:
     return "\n".join(lines)
 
 
-def watch(folder: Path, arguments) -> None:
+def watch(folder: Path, arguments, tick=None) -> None:
     path = folder / MESSAGE_LOG
     tracker = new_tracker(folder, arguments)
     handle = open(path, "rb")
@@ -773,11 +892,10 @@ def watch(folder: Path, arguments) -> None:
     print(f"Watching {path}")
     print(describe(tracker))
     print("Stop with Ctrl+C.", flush=True)
-    menu_bar = MenuBar(arguments, arguments.command_line) if wants_menu_bar(arguments) else None
     try:
         while True:
-            if menu_bar:
-                menu_bar.poll()
+            if tick:
+                tick()
             try:
                 size = os.path.getsize(path)
             except OSError:
@@ -809,8 +927,6 @@ def watch(folder: Path, arguments) -> None:
         print()
     finally:
         handle.close()
-        if menu_bar:
-            menu_bar.stop()
 
 
 def replay(folder: Path, arguments) -> None:
@@ -908,17 +1024,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--replay", action="store_true", help="print the alerts the current log would have produced, then exit")
     parser.add_argument("--test", action="store_true", help="make one test alert in the chosen mode, then exit")
     parser.add_argument(
-        "--install-login-item",
+        "--install-app",
         action="store_true",
-        help=f'macOS: start at login and keep running, listed in Login Items as "{APP_NAME}"',
+        help=f'macOS: put the menu bar app "{APP_NAME}" in Applications, to open like any other app',
     )
-    parser.add_argument("--uninstall-login-item", action="store_true", help="macOS: remove the login item")
+    parser.add_argument("--uninstall-app", action="store_true", help="macOS: remove the app and its login item")
     parser.add_argument(
-        "--system",
-        action="store_true",
-        help="with the two options above: for every user of this computer (needs sudo)",
+        "--start-at-login",
+        choices=("on", "off"),
+        help="macOS: open the app when you log in, or stop doing so (also a switch in the app's menu)",
     )
-    parser.add_argument("--command", metavar="PATH", help="with --install-login-item: the command to start, if it is not on PATH")
+    parser.add_argument("--command", metavar="PATH", help="with --install-app: the command the app starts, if it is not on PATH")
+    parser.add_argument("--install-login-item", action="store_true", help=argparse.SUPPRESS)  # before 0.6.0
+    parser.add_argument("--uninstall-login-item", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--system", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--app", action="store_true", help=argparse.SUPPRESS)  # given by the app when it starts this
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
@@ -927,10 +1047,29 @@ def main(argv: Optional[list] = None) -> int:
     command_line = list(sys.argv[1:] if argv is None else argv)
     arguments = build_parser().parse_args(command_line)
     arguments.command_line = command_line
-    if arguments.install_login_item:
-        return install_login_item(arguments.system, arguments.command)
-    if arguments.uninstall_login_item:
-        return uninstall_login_item(arguments.system)
+    if arguments.install_app or arguments.install_login_item:
+        # --install-login-item is the name from before 0.6.0, when the app was only a login item.
+        status = install_app(arguments.command)
+        if arguments.install_login_item or arguments.start_at_login == "on":
+            set_start_at_login(True)
+            print('"Start at login" is on.')
+        return status
+    if arguments.uninstall_app or arguments.uninstall_login_item:
+        return uninstall_app()
+    if arguments.start_at_login:
+        if platform.system() != "Darwin":
+            raise SystemExit("--start-at-login is for macOS.")
+        if arguments.start_at_login == "on" and find_app() is None:
+            raise SystemExit("The app is not installed yet. Run: civ6-turn-announcer --install-app")
+        on = set_start_at_login(arguments.start_at_login == "on")
+        print(f'"Start at login" is {"on" if on else "off"}.')
+        return 0
+    lock = None
+    if arguments.app and not arguments.menu_bar_process:
+        try:
+            lock = begin_app_run()
+        except AlreadyRunning:
+            return 0  # opened a second time: the first copy carries on
     apply_config(arguments)
     if arguments.menu_bar_process:
         from civ6_turn_announcer import _menubar
@@ -940,7 +1079,23 @@ def main(argv: Optional[list] = None) -> int:
         deliver(Event(NEW_TURN, "Test alert", "Test alert"), arguments.mode, arguments.notify, volume=arguments.volume)
         return 0
     if not (arguments.state or arguments.replay):
-        watch(wait_for_log_folder(arguments.logs), arguments)
+        menu_bar = MenuBar(arguments, arguments.command_line) if wants_menu_bar(arguments) else None
+
+        def tick() -> None:
+            if arguments.app and os.getppid() == 1:
+                raise QuitRequested()  # the app that started this has gone
+            if menu_bar:
+                menu_bar.poll()
+
+        try:
+            watch(wait_for_log_folder(arguments.logs, tick), arguments, tick)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if menu_bar:
+                menu_bar.stop()
+            if lock:
+                lock.close()
         return 0
     folder = find_log_folder(arguments.logs)
     if arguments.state:

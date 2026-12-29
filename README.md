@@ -54,29 +54,34 @@ civ6-turn-announcer
 
 It prints the players it found and which one is you, then speaks each alert and prints it with the time. Stop it with Ctrl+C. If no game has been started yet, it waits for one.
 
-### Leave it running
+### The Mac app
 
-It is built to run all the time. With no game open it waits; when the game starts a new log it starts over by itself. It stays silent in a game with only one human player, so single-player turns are not read aloud (add `--single-player` if you want them).
-
-On a Mac, one command makes it start at login and stay running:
+On a Mac it can be an ordinary menu bar app. Install it once:
 
 ```
-civ6-turn-announcer --install-login-item
+civ6-turn-announcer --install-app
 ```
 
-It appears in System Settings, General, Login Items as "Civ VI Turn Announcer", where you can switch it off. Its output goes to `~/Library/Logs/civ6-turn-announcer.log`. Remove it with `--uninstall-login-item`.
+That puts **Civ VI Turn Announcer** in your Applications folder. Open it like any other app; a megaphone appears in the menu bar and it starts listening for a game. You can open it before the game or in the middle of one: it reads what the game has already logged, so it knows the turn and who is still playing. Opening it a second time does nothing. Choose **Quit** in its menu to stop it.
 
-What that installs: a very small app, `~/Applications/Civ VI Turn Announcer.app`, which only starts the command, and a launch agent, `~/Library/LaunchAgents/io.github.johntrandall.civ6-turn-announcer.plist`, which starts the app at login. The app exists so macOS lists the job under its own name and not as "sh" or "python". Add `--system` (with `sudo`) to install for every user of the computer, into `/Applications` and `/Library/LaunchAgents`.
+- **Start at login.** The first time you open the app it switches this on, so it is there the next time you play. It is a switch in the menu; switch it off and the app only runs when you open it. From a terminal: `civ6-turn-announcer --start-at-login off` (or `on`). It also appears in System Settings, General, Login Items, under the app's name.
+- **It costs nothing to leave open.** With no game it waits; when the game starts a new log it starts over by itself. It stays silent in a game with only one human player (add `--single-player` if you want those turns read aloud).
+- **After an upgrade** the app brings its own files up to date the next time it is opened.
+- **Remove it** with `civ6-turn-announcer --uninstall-app`.
 
-`brew services start johntrandall/tap/civ6-turn-announcer` also works, without the named Login Items entry.
+What that installs: the folder `Civ VI Turn Announcer.app` in `/Applications` (in `~/Applications` if you cannot write there), written by this program on your own Mac, so there is nothing to download or approve. Inside are a few lines of C that start the command and are compiled on the spot, an icon, and a one-line script. The C part is there so macOS lists the menu bar item and the login item as "Civ VI Turn Announcer"; on a Mac without the developer tools a shell script takes its place and macOS says "Python". "Start at login" is one file, `~/Library/LaunchAgents/io.github.johntrandall.civ6-turn-announcer.plist`, that opens the app when you log in. Output goes to `~/Library/Logs/civ6-turn-announcer.log`.
+
+Before 0.6.0 this was a login item that macOS restarted whenever it stopped (`--install-login-item`). If you used that, run `civ6-turn-announcer --install-app` once after upgrading: it stops the old job, replaces the old app, and keeps "Start at login" on in its new form. `--install-login-item` itself still works and now installs the app with "Start at login" on. A computer-wide `/Library/LaunchAgents` file from `--install-login-item --system` is not removed by the upgrade: delete it (with `sudo`), or the old restart-forever job keeps running beside the app.
 
 ### Menu bar item (macOS)
 
-While it runs on a Mac, a megaphone icon sits in the menu bar. Its menu has:
+While it runs on a Mac, from the app or from a terminal, a megaphone icon sits in the menu bar. Its menu has:
 
 - a **volume slider**, from 1 to 100 percent of the computer's own volume;
 - a switch for **each kind of alert**: New turn, Two players left, Only you are left (and One player left, when `--everyone` is on);
-- **Play a test alert**, to hear the current volume.
+- **Play a test alert**, to hear the current volume;
+- **Start at login**, when the app is installed;
+- **Quit**.
 
 A change takes effect at once and is remembered in `~/.config/civ6-turn-announcer/menu.ini`, which the program writes itself. What you choose in the menu wins over the settings file. At the start, an option given on the command line still wins over an earlier menu choice.
 
@@ -145,7 +150,8 @@ The left side is the player name exactly as the game shows it; `--state` lists t
 | `--name PLAYER=SPOKEN` | Say SPOKEN in place of the in-game name PLAYER. Repeat for each player. |
 | `--single-player` | Also announce turns in a game with only one human player. |
 | `--config FILE` | Read settings from FILE in place of `~/.config/civ6-turn-announcer/config.ini`. |
-| `--install-login-item`, `--uninstall-login-item` | macOS: start at login under the name "Civ VI Turn Announcer", or remove that. `--system` does it for every user (needs `sudo`); `--command PATH` names the command to start if it is not on PATH. |
+| `--install-app`, `--uninstall-app` | macOS: put the menu bar app "Civ VI Turn Announcer" in Applications, or remove it. `--command PATH` names the command the app starts, if it is not on PATH. |
+| `--start-at-login on`, `--start-at-login off` | macOS: open the app when you log in, or stop doing so. Also a switch in the app's menu. |
 | `--remote PLAYER=HOST` | Also speak PLAYER's alerts on the Mac HOST (`user@host`) over ssh, unless PLAYER runs this program there. Repeat for each player. |
 | `--everyone` | Also report the last two and the last one after you have finished your own turn ("Priya and Dave are left", "Dave is left"). |
 | `--notify` | Also show a desktop notification. macOS only. |
@@ -163,7 +169,7 @@ The left side is the player name exactly as the game shows it; `--state` lists t
 | Windows | Not tested. The log folder locations and the speech command are written from documentation. Reports are welcome. |
 | Linux | Not tested. Speech uses `spd-say`, `espeak-ng`, or `espeak` if one is installed. |
 
-Also not tested: hot seat, Play by Cloud, dynamic or sequential turn modes, and games with teams. The login item has been run on macOS 15; `brew services` has not been tried. Speaking on other Macs (`--remote`): the turn logic is tested and the check for a player's own copy has been run both ways, but a full game with remote speech has not been run on this version.
+Also not tested: hot seat, Play by Cloud, dynamic or sequential turn modes, and games with teams. The Mac app and its menu bar item have been run on macOS 27, with the menu's items pressed by a program; the open menu has not been looked at on a screen. `brew services` has not been tried. Speaking on other Macs (`--remote`): the turn logic is tested and the check for a player's own copy has been run both ways, but a full game with remote speech has not been run on this version.
 
 If it does not find the game's logs it lists the folders it looked in. Please open an issue with the folder where your `net_message_debug.log` lives.
 
