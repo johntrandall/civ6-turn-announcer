@@ -77,6 +77,10 @@ class Choices:
         save_menu_choices(self.path, self.volume, self.skip)
 
 
+class _Size(Structure):
+    _fields_ = [("width", c_double), ("height", c_double)]
+
+
 class _Rect(Structure):
     _fields_ = [("x", c_double), ("y", c_double), ("width", c_double), ("height", c_double)]
 
@@ -268,13 +272,23 @@ def build(arguments, path: Path) -> dict:
     status_item = send(status_bar, "statusItemWithLength:", -1.0, types=[c_double])  # -1: as wide as its content
     send(status_item, "retain")
     button = send(status_item, "button")
-    image = send(
-        objc.cls("NSImage"),
-        "imageWithSystemSymbolName:accessibilityDescription:",
-        string("megaphone"),
-        string(APP_NAME),
-        types=[c_void_p, c_void_p],
-    )
+    # The icon: "CIV" in a megaphone with sound coming out, drawn by tools/draw-icons.swift at four times its
+    # size so it stays sharp on any screen. Without the file, the system's plain megaphone stands in.
+    picture = Path(__file__).with_name("MenuBarIcon.png")
+    image = None
+    if picture.exists():
+        image = send(send(objc.cls("NSImage"), "alloc"), "initWithContentsOfFile:", string(str(picture)), types=[c_void_p])
+        if image:
+            drawn = send(image, "size", returns=_Size)
+            send(image, "setSize:", _Size(drawn.width * 18 / drawn.height, 18), types=[_Size], returns=None)
+    if not image:
+        image = send(
+            objc.cls("NSImage"),
+            "imageWithSystemSymbolName:accessibilityDescription:",
+            string("megaphone"),
+            string(APP_NAME),
+            types=[c_void_p, c_void_p],
+        )
     if image:
         send(image, "setTemplate:", True, types=[c_bool])
         send(button, "setImage:", image, types=[c_void_p])
@@ -291,6 +305,7 @@ def build(arguments, path: Path) -> dict:
         "target": target,
         "volume_item": volume_item,
         "actions": actions,  # kept here so the functions outlive this call
+        "status_item": status_item,
     }
 
 

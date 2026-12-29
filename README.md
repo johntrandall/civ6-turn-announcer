@@ -62,7 +62,7 @@ On a Mac it can be an ordinary menu bar app. Install it once:
 civ6-turn-announcer --install-app
 ```
 
-That puts **Civ VI Turn Announcer** in your Applications folder. Open it like any other app; a megaphone appears in the menu bar and it starts listening for a game. You can open it before the game or in the middle of one: it reads what the game has already logged, so it knows the turn and who is still playing. Opening it a second time does nothing. Choose **Quit** in its menu to stop it.
+That puts **Civ VI Turn Announcer** in your Applications folder. Open it like any other app; its icon ("CIV" in a megaphone) appears in the menu bar and it starts listening for a game. You can open it before the game or in the middle of one: it reads what the game has already logged, so it knows the turn and who is still playing. Opening it a second time does nothing. Choose **Quit** in its menu to stop it.
 
 - **Start at login.** The first time you open the app it switches this on, so it is there the next time you play. It is a switch in the menu; switch it off and the app only runs when you open it. From a terminal: `civ6-turn-announcer --start-at-login off` (or `on`). It also appears in System Settings, General, Login Items, under the app's name.
 - **It costs nothing to leave open.** With no game it waits; when the game starts a new log it starts over by itself. It stays silent in a game with only one human player (add `--single-player` if you want those turns read aloud).
@@ -75,7 +75,7 @@ Before 0.6.0 this was a login item that macOS restarted whenever it stopped (`--
 
 ### Menu bar item (macOS)
 
-While it runs on a Mac, from the app or from a terminal, a megaphone icon sits in the menu bar. Its menu has:
+While it runs on a Mac, from the app or from a terminal, an icon sits in the menu bar ("CIV" in a megaphone). Its menu has:
 
 - a **volume slider**, from 1 to 100 percent of the computer's own volume;
 - a switch for **each kind of alert**: New turn, Two players left, Only you are left (and One player left, when `--everyone` is on);

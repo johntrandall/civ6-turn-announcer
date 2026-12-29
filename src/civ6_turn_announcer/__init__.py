@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
-__version__ = "0.6.1"
+__version__ = "0.6.2"
 
 MESSAGE_LOG = "net_message_debug.log"
 PLAYER_LIST_LOG = "GameCore.log"
@@ -562,7 +562,7 @@ def install_app(command: Optional[str]) -> int:
     if user_agent_path().exists():
         set_start_at_login(True)
     print(f"Installed {app}")
-    print(f'Open "{APP_NAME}" from Applications, Launchpad, or Spotlight; a megaphone appears in the menu bar.')
+    print(f'Open "{APP_NAME}" from Applications, Launchpad, or Spotlight; its icon appears in the menu bar.')
     print('Its menu has "Start at login" (on the first time it runs) and "Quit".')
     if not compiled:
         print('No compiler on this Mac, so macOS will list its menu bar item as "Python". It works the same.')

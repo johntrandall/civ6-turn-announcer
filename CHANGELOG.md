@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.2 (2026-12-29)
+
+- New icons: the menu bar item is "CIV" in a megaphone with sound coming out, and the app's icon is the same mark in gold on blue. Both are original drawings (`tools/draw-icons.swift`).
+
 ## 0.6.1 (2026-12-29)
 
 - Fixed: installing the app over an older copy could leave it with a broken signature, silently. A folder that had been copied or restored (Migration Assistant, Time Machine) carries Finder attributes that make signing fail. The installer now clears them and the old signature first, and says so if signing still fails.
