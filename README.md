@@ -69,7 +69,7 @@ That puts **Civ VI Turn Announcer** in your Applications folder. Open it like an
 - **After an upgrade** the app brings its own files up to date the next time it is opened.
 - **Remove it** with `civ6-turn-announcer --uninstall-app`.
 
-What that installs: the folder `Civ VI Turn Announcer.app` in `/Applications` (in `~/Applications` if you cannot write there), written by this program on your own Mac, so there is nothing to download or approve. Inside are a few lines of C that start the command and are compiled on the spot, an icon, and a one-line script. The C part is there so macOS knows the program as "Civ VI Turn Announcer" (in Login Items, and as the owner of the menu bar item); on a Mac without the developer tools a shell script takes its place and macOS says "Python". In System Settings, Menu Bar, the item may still read "Python" on a Mac where macOS had already seen that Python show a menu bar item. "Start at login" is one file, `~/Library/LaunchAgents/io.github.johntrandall.civ6-turn-announcer.plist`, that opens the app when you log in. Output goes to `~/Library/Logs/civ6-turn-announcer.log`.
+What that installs: the folder `Civ VI Turn Announcer.app` in `/Applications` (in `~/Applications` if you cannot write there), written by this program on your own Mac, so there is nothing to download or approve. Inside are a small native program that shows the menu bar item and starts the command (compiled on the spot, which needs Apple's command line tools; Homebrew installs them), two icons, and a one-line script. The native part is needed because, from macOS 26, a menu bar item made by Homebrew's or python.org's Python is never drawn: the program runs, nothing is logged, and the icon is simply not there. It is also why macOS lists the item and the login item as "Civ VI Turn Announcer". On a Mac without the command line tools the app still gives the alerts, but from macOS 26 it has no menu bar icon; run `xcode-select --install` and then `--install-app` again. "Start at login" is one file, `~/Library/LaunchAgents/io.github.johntrandall.civ6-turn-announcer.plist`, that opens the app when you log in. Output goes to `~/Library/Logs/civ6-turn-announcer.log`.
 
 Before 0.6.0 this was a login item that macOS restarted whenever it stopped (`--install-login-item`). If you used that, run `civ6-turn-announcer --install-app` once after upgrading: it stops the old job, replaces the old app, and keeps "Start at login" on in its new form. `--install-login-item` itself still works and now installs the app with "Start at login" on. A computer-wide `/Library/LaunchAgents` file from `--install-login-item --system` is not removed by the upgrade: delete it (with `sudo`), or the old restart-forever job keeps running beside the app.
 
@@ -80,8 +80,11 @@ While it runs on a Mac, from the app or from a terminal, an icon sits in the men
 - a **volume slider**, from 1 to 100 percent of the computer's own volume;
 - a switch for **each kind of alert**: New turn, Two players left, Only you are left (and One player left, when `--everyone` is on);
 - **Play a test alert**, to hear the current volume;
-- **Start at login**, when the app is installed;
+- **Start at login**;
+- **About**, with the version and a link here;
 - **Quit**.
+
+Run from a terminal without the app, the item is drawn by Python, which works up to macOS 15 and, from macOS 26, only with a Python that is not a "framework" build (uv's is not; Homebrew's and python.org's are). Where it cannot be drawn the program says so when it starts, and the alerts are not affected.
 
 A change takes effect at once and is remembered in `~/.config/civ6-turn-announcer/menu.ini`, which the program writes itself. What you choose in the menu wins over the settings file. At the start, an option given on the command line still wins over an earlier menu choice.
 
@@ -169,7 +172,7 @@ The left side is the player name exactly as the game shows it; `--state` lists t
 | Windows | Not tested. The log folder locations and the speech command are written from documentation. Reports are welcome. |
 | Linux | Not tested. Speech uses `spd-say`, `espeak-ng`, or `espeak` if one is installed. |
 
-Also not tested: hot seat, Play by Cloud, dynamic or sequential turn modes, and games with teams. The Mac app and its menu bar item have been run on macOS 27, with the menu's items pressed by a program; the open menu has not been looked at on a screen. `brew services` has not been tried. Speaking on other Macs (`--remote`): the turn logic is tested and the check for a player's own copy has been run both ways, but a full game with remote speech has not been run on this version.
+Also not tested: hot seat, Play by Cloud, dynamic or sequential turn modes, and games with teams. The Mac app has been run on macOS 27: its menu bar icon was seen on a screen, and each of the menu's items was pressed by a test program and did its job. `brew services` has not been tried. Speaking on other Macs (`--remote`): the turn logic is tested and the check for a player's own copy has been run both ways, but a full game with remote speech has not been run on this version.
 
 If it does not find the game's logs it lists the folders it looked in. Please open an issue with the folder where your `net_message_debug.log` lives.
 

@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
-__version__ = "0.6.2"
+__version__ = "0.7.0"
 
 MESSAGE_LOG = "net_message_debug.log"
 PLAYER_LIST_LOG = "GameCore.log"
@@ -414,9 +414,10 @@ def apply_config(arguments) -> None:
 # On a Mac the program is an ordinary menu bar app, "Civ VI Turn Announcer", which the user opens and quits.
 # The app is a small folder this program writes; it is not downloaded, so macOS does not hold it back.
 #
-# Its executable is a few lines of C (launcher.c, compiled when the app is installed) that start this program
-# and stay as its parent. That is what makes macOS list the menu bar item and the login item under the app's
-# name: a shell script in that place, or one that replaces itself with Python, is listed as "sh" or "Python".
+# Its executable is a small native program (launcher.m, compiled when the app is installed). It shows the menu
+# bar item and starts this program as its child. The menu bar item has to be native: from macOS 26, an item
+# made by a "framework" build of Python (Homebrew's, python.org's) is never drawn, with no error anywhere.
+# It is also what makes macOS list the item and the login item under the app's name.
 
 APP_NAME = "Civ VI Turn Announcer"
 BUNDLE_ID = "io.github.johntrandall.civ6-turn-announcer"
@@ -443,9 +444,13 @@ def user_agent_path() -> Path:
     return Path.home() / "Library" / "LaunchAgents" / f"{BUNDLE_ID}.plist"
 
 
-def app_files(command: str, app: Path) -> dict:
-    """The app's files that are plain text, as {path: bytes}. Pure, so it can be tested."""
+def app_files(command: str, app: Path, native: bool = True) -> dict:
+    """The app's files that are plain text, as {path: bytes}. Pure, so it can be tested.
+
+    native: the app's executable is the compiled launcher, which shows the menu bar item itself.
+    """
     quoted = command.replace("'", "'\\''")
+    menu = " --native-menu-bar" if native else ""
     info = {
         "CFBundleIdentifier": BUNDLE_ID,
         "CFBundleName": APP_NAME,
@@ -458,12 +463,13 @@ def app_files(command: str, app: Path) -> dict:
         "CFBundleInfoDictionaryVersion": "6.0",
         "LSUIElement": True,  # a menu bar app: no Dock icon, no menu of its own
         "LSMinimumSystemVersion": "11.0",
+        "Civ6TurnAnnouncerCommand": command,  # read by the launcher, which asks the command for its settings
     }
     launch = (
         "#!/bin/sh\n"
         "# Started by the app. Output goes to the user's Logs folder.\n"
         'mkdir -p "$HOME/Library/Logs"\n'
-        f"exec '{quoted}' --app >> \"$HOME/Library/Logs/civ6-turn-announcer.log\" 2>&1\n"
+        f"exec '{quoted}' --app{menu} >> \"$HOME/Library/Logs/civ6-turn-announcer.log\" 2>&1\n"
     )
     return {
         app / "Contents" / "Info.plist": plistlib.dumps(info),
@@ -485,15 +491,16 @@ def login_agent(app: Path) -> bytes:
 
 
 def _compile_launcher(target: Path) -> bool:
-    """Compile launcher.c into the app. False when this Mac has no compiler; the app then uses a shell script."""
-    source = Path(__file__).with_name("launcher.c")
+    """Compile launcher.m into the app. False when this Mac has no compiler; the app then uses a shell script."""
+    source = Path(__file__).with_name("launcher.m")
     try:
         # Without the developer tools, /usr/bin/cc only puts an "install the tools" window on the screen.
         tools = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True).stdout.strip()
         if not tools or not Path(tools).exists() or not source.exists():
             return False
         for architectures in (["-arch", "arm64", "-arch", "x86_64"], []):
-            command = ["/usr/bin/cc", "-Os", *architectures, "-mmacosx-version-min=11.0", "-o", str(target), str(source)]
+            command = ["/usr/bin/cc", "-Os", "-fobjc-arc", "-framework", "Cocoa", *architectures]
+            command += ["-mmacosx-version-min=11.0", "-o", str(target), str(source)]
             if subprocess.run(command, capture_output=True).returncode == 0:
                 return True
     except OSError:
@@ -507,17 +514,18 @@ def _launchctl(*arguments: str) -> int:
 
 def write_app(app: Path, command: str) -> bool:
     """Write the app folder. Returns whether the launcher was compiled (and so the app is listed by name)."""
-    for path, content in app_files(command, app).items():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
-        path.chmod(0o755 if path.suffix == ".sh" else 0o644)
-    icon = Path(__file__).with_name("AppIcon.icns")
-    if icon.exists():
-        shutil.copyfile(icon, app / "Contents" / "Resources" / "AppIcon.icns")
     executable = app / "Contents" / "MacOS" / "civ6-turn-announcer-launcher"
     executable.parent.mkdir(parents=True, exist_ok=True)
     partial = executable.with_name(executable.name + ".partial")
     compiled = _compile_launcher(partial)
+    for path, content in app_files(command, app, native=compiled).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        path.chmod(0o755 if path.suffix == ".sh" else 0o644)
+    for name in ("AppIcon.icns", "MenuBarIcon.png"):
+        picture = Path(__file__).with_name(name)
+        if picture.exists():
+            shutil.copyfile(picture, app / "Contents" / "Resources" / name)
     if not compiled:
         partial.write_text('#!/bin/sh\nexec /bin/sh "$(dirname "$0")/../Resources/launch.sh"\n', encoding="utf-8")
     partial.chmod(0o755)
@@ -565,7 +573,9 @@ def install_app(command: Optional[str]) -> int:
     print(f'Open "{APP_NAME}" from Applications, Launchpad, or Spotlight; its icon appears in the menu bar.')
     print('Its menu has "Start at login" (on the first time it runs) and "Quit".')
     if not compiled:
-        print('No compiler on this Mac, so macOS will list its menu bar item as "Python". It works the same.')
+        print("This Mac has no compiler, so the app could not get its own menu bar program. The alerts work, but")
+        print("from macOS 26 the menu bar icon will not appear. Install Apple's command line tools")
+        print("(xcode-select --install) and run this command again.")
     print("Its output goes to ~/Library/Logs/civ6-turn-announcer.log")
     return 0
 
@@ -788,6 +798,31 @@ def wants_menu_bar(arguments) -> bool:
     return platform.system() == "Darwin" and not arguments.no_menu_bar and "SSH_CONNECTION" not in os.environ
 
 
+def python_cannot_draw_menu_bar(framework: Optional[str] = None, mac_version: Optional[str] = None) -> bool:
+    """From macOS 26, a menu bar item made by a "framework" build of Python is never drawn.
+
+    Such a build (Homebrew's, python.org's) starts itself a second time through a small stub, and macOS no
+    longer draws items for a process started that way. Nothing fails and nothing is logged. A Python that is
+    not a framework build (uv's, for one) draws it, and so does the app, whose menu bar item is native.
+    """
+    framework = getattr(sys, "_framework", "") if framework is None else framework
+    version = platform.mac_ver()[0] if mac_version is None else mac_version
+    major = version.split(".")[0]
+    return bool(framework) and major.isdigit() and int(major) >= 26
+
+
+def print_menu_state(arguments) -> int:
+    """What the app's own menu bar program needs to draw its menu, as key=value lines."""
+    print(f"volume={arguments.volume if arguments.volume is not None else 100:g}")
+    for kind in KINDS:
+        print(f"{kind_key(kind)}={'no' if kind in arguments.skip else 'yes'}")
+    print(f"everyone={'yes' if arguments.everyone else 'no'}")
+    print(f"mode={arguments.mode}")
+    print(f"start-at-login={start_at_login_state()}")
+    print(f"version={__version__}")
+    return 0
+
+
 class QuitRequested(KeyboardInterrupt):
     """The person chose Quit in the menu bar, or the app that started this program has gone."""
 
@@ -799,8 +834,9 @@ class MenuBar:
     code must not be able to stop the alerts. It writes each choice to a small file; this side reads it.
     """
 
-    def __init__(self, arguments, command_line: list):
+    def __init__(self, arguments, command_line: list, spawn: bool = True):
         self.arguments = arguments
+        self.spawn = spawn  # False when the app's own program shows the item; then this only reads its choices
         self.command = [sys.executable, "-m", "civ6_turn_announcer", *command_line, "--menu-bar-process"]
         self.path = menu_choices_path()
         self.process = None
@@ -818,7 +854,7 @@ class MenuBar:
         now = time.monotonic()
         if self.process is not None and self.process.poll() == QUIT_STATUS:
             raise QuitRequested()
-        if (self.process is None or self.process.poll() is not None) and self.starts < 5:
+        if self.spawn and (self.process is None or self.process.poll() is not None) and self.starts < 5:
             if self.starts == 0 or now - self.last_start > 60:
                 self.starts += 1
                 self.last_start = now
@@ -1046,6 +1082,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--uninstall-login-item", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--system", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--app", action="store_true", help=argparse.SUPPRESS)  # given by the app when it starts this
+    parser.add_argument("--native-menu-bar", action="store_true", help=argparse.SUPPRESS)  # the app shows the item itself
+    parser.add_argument("--menu-state", action="store_true", help=argparse.SUPPRESS)  # asked by the app's menu bar program
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
@@ -1082,11 +1120,20 @@ def main(argv: Optional[list] = None) -> int:
         from civ6_turn_announcer import _menubar
 
         return _menubar.run(arguments, menu_choices_path())
+    if arguments.menu_state:
+        return print_menu_state(arguments)
     if arguments.test:
         deliver(Event(NEW_TURN, "Test alert", "Test alert"), arguments.mode, arguments.notify, volume=arguments.volume)
         return 0
     if not (arguments.state or arguments.replay):
-        menu_bar = MenuBar(arguments, arguments.command_line) if wants_menu_bar(arguments) else None
+        menu_bar = None
+        if arguments.native_menu_bar:
+            menu_bar = MenuBar(arguments, arguments.command_line, spawn=False)
+        elif wants_menu_bar(arguments):
+            if python_cannot_draw_menu_bar():
+                print("No menu bar item: this macOS does not draw one made by this build of Python.", flush=True)
+                print("For the menu bar item, install the app: civ6-turn-announcer --install-app", flush=True)
+            menu_bar = MenuBar(arguments, arguments.command_line, spawn=not python_cannot_draw_menu_bar())
 
         def tick() -> None:
             if arguments.app and os.getppid() == 1:

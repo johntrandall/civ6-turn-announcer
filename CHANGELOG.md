@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0 (2026-12-29)
+
+- **Fixed: the menu bar icon never appeared on macOS 26 and later** (0.5.0 to 0.6.2). The item was made by Python, and from macOS 26 an item made by a "framework" build of Python (Homebrew's, python.org's) is not drawn: the program runs, nothing is logged, and no icon shows. The checks made for those versions pressed the menu's items by program and never looked at a screen, so they passed. The app now has a small native program of its own (`launcher.m`, compiled by `--install-app`) that shows the menu bar item; a person has seen it on macOS 27.
+- **About** in the menu: the version, what the program is, and a link to this repository.
+- Run from a terminal without the app, the program now says so when it cannot show a menu bar item, in place of silently showing none.
+- `--install-app` on a Mac without Apple's command line tools says that the app will have no menu bar icon from macOS 26, and how to get one.
+
 ## 0.6.2 (2026-12-29)
 
 - New icons: the menu bar item is "CIV" in a megaphone with sound coming out, and the app's icon is the same mark in gold on blue. Both are original drawings (`tools/draw-icons.swift`).

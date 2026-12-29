@@ -431,7 +431,10 @@ class MacApp(unittest.TestCase):
         self.assertNotIn("LSBackgroundOnly", info)
         launch = files[app / "Contents" / "Resources" / "launch.sh"].decode("utf-8")
         self.assertTrue(launch.startswith("#!/bin/sh\n"))
-        self.assertIn("exec '/opt/tools/it'\\''s here/civ6-turn-announcer' --app >>", launch)
+        self.assertIn("exec '/opt/tools/it'\\''s here/civ6-turn-announcer' --app --native-menu-bar >>", launch)
+        self.assertEqual(info["Civ6TurnAnnouncerCommand"], "/opt/tools/it's here/civ6-turn-announcer")
+        without = app_files("/x/civ6-turn-announcer", app, native=False)
+        self.assertIn("' --app >>", without[app / "Contents" / "Resources" / "launch.sh"].decode("utf-8"))
         agent = plistlib.loads(login_agent(app))
         self.assertEqual(agent["ProgramArguments"], ["/usr/bin/open", "-g", str(app)])
         self.assertEqual(agent["AssociatedBundleIdentifiers"], [BUNDLE_ID])
@@ -480,6 +483,43 @@ class MacApp(unittest.TestCase):
             again = program.begin_app_run()
             again.close()
             switch.assert_called_once_with(True)  # only the first time: a later "off" is the user's choice
+
+    def test_framework_python_cannot_draw_the_item_from_macos_26(self):
+        from civ6_turn_announcer import python_cannot_draw_menu_bar
+
+        self.assertTrue(python_cannot_draw_menu_bar("Python", "27.2"))
+        self.assertTrue(python_cannot_draw_menu_bar("Python", "26.0"))
+        self.assertFalse(python_cannot_draw_menu_bar("Python", "15.7.3"))
+        self.assertFalse(python_cannot_draw_menu_bar("", "27.2"))  # not a framework build, uv's for one
+        self.assertFalse(python_cannot_draw_menu_bar("Python", ""))
+
+    def test_the_apps_menu_bar_program_is_told_the_settings(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        import civ6_turn_announcer as program
+
+        arguments = program.build_parser().parse_args(["--volume", "35", "--skip", "two-left", "--config", "/nonexistent"])
+        program.apply_config(arguments)
+        with mock.patch.object(program, "start_at_login_state", return_value="on"), contextlib.redirect_stdout(
+            io.StringIO()
+        ) as printed:
+            program.print_menu_state(arguments)
+        lines = dict(line.split("=", 1) for line in printed.getvalue().splitlines())
+        self.assertEqual((lines["volume"], lines["two-left"], lines["new-turn"]), ("35", "no", "yes"))
+        self.assertEqual((lines["everyone"], lines["start-at-login"], lines["version"]), ("no", "on", program.__version__))
+
+    def test_with_the_apps_own_item_no_python_item_is_started(self):
+        from unittest import mock
+
+        import civ6_turn_announcer as program
+
+        arguments = program.build_parser().parse_args([])
+        menu_bar = program.MenuBar(arguments, [], spawn=False)
+        with mock.patch.object(program.subprocess, "Popen") as popen:
+            menu_bar.poll()
+        self.assertFalse(popen.called)
 
     def test_quit_in_the_menu_stops_the_program(self):
         from unittest import mock
