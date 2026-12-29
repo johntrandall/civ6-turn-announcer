@@ -16,7 +16,7 @@ It is for people who play simultaneous-turn multiplayer with friends or family a
 
 It stays quiet the rest of the time. Nothing is said while three or more players are still playing, so the first player to finish is not announced. Once you have ended your own turn you hear nothing until the next turn starts. If someone takes a finished turn back and then finishes again, the same alert is not repeated.
 
-Each player can run it on their own computer and hear only their own alerts. Or one Mac in the house can run it and speak each player's alerts on that player's Mac; see [One Mac for the whole household](#one-mac-for-the-whole-household).
+Each player can run it on their own computer and hear only their own alerts. Or, when everybody plays in the same room, one computer can speak for all of you; see [One computer for the room](#one-computer-for-the-room).
 
 ## Install
 
@@ -78,7 +78,8 @@ Before 0.6.0 this was a login item that macOS restarted whenever it stopped (`--
 While it runs on a Mac, from the app or from a terminal, an icon sits in the menu bar ("CIV" in a megaphone). Its menu has:
 
 - a **volume slider**, from 1 to 100 percent of the computer's own volume;
-- a switch for **each kind of alert**: New turn, Two players left, Only you are left (and One player left, when `--everyone` is on);
+- a switch for **each kind of alert**: New turn, Two players left, Only you are left (One player left takes its place when speaking for all players);
+- **Speak for all players**, for [one computer for the room](#one-computer-for-the-room);
 - **Play a test alert**, to hear the current volume;
 - **Start at login**;
 - **About**, with the version and a link here;
@@ -90,20 +91,19 @@ A change takes effect at once and is remembered in `~/.config/civ6-turn-announce
 
 To run without the icon, give `--no-menu-bar` or put `menu-bar = no` under `[options]`. It is not shown over ssh, where there is no menu bar to put it in. If you use a menu bar manager (Bartender, Ice, Thaw), a new icon may start out in its hidden section.
 
-### One Mac for the whole household
+### One computer for the room
 
-One Mac that is in the game can speak for everybody. It already knows every player's turn state, so it sends each player's alerts to that player's own Mac over the local network.
+When everybody plays in the same room, agree on one computer to do the talking and switch on **Speak for all players** in its menu (or start it with `--all-players`). The others leave theirs quit.
 
-```
-civ6-turn-announcer --remote MoonlitLlama=priya@priyas-macbook.local --remote xX_Trajan_Xx=dave@daves-imac.local
-```
+| When | Spoken alert |
+|---|---|
+| A new turn starts | "Turn 27" |
+| Two players are still playing | "Priya and Dave are left" |
+| One player is still playing | "Dave is left" |
 
-The left side is the in-game player name; the right side is where that player sits, as `user@host`. Each of those players then hears "Turn 27", "Dave and you are left", and "Only you are left" on their own Mac, and nothing once they have finished, the same as if they ran it themselves.
+Every alert names the players, the computer's own player too, and none says "you". Nothing passes between the computers: each one's game log already records every player's turns, so one computer knows by itself who is still playing. Spoken names (below) are worth setting on that computer.
 
-- **A player's own copy wins.** If a player runs this program on their own Mac, the central Mac stays silent for them there, so nobody hears an alert twice.
-- **What it needs.** Remote Login (System Settings, General, Sharing) switched on at each of those Macs, and an ssh key from the central Mac's user accepted there, so `ssh user@host` works without a password. Nothing has to be installed on them.
-- **How it speaks.** It runs the Mac's built-in `say` command there. The other Macs must be Macs; the central one too.
-- **Limits.** A Mac that is asleep or off the network is skipped silently. The player of the central Mac needs no entry; players without an entry get nothing.
+Versions before 0.8.0 had `--remote`, which made one Mac speak on the others over ssh. It is gone; this replaces it.
 
 ### Settings file
 
@@ -124,10 +124,8 @@ only-you = yes
 menu-bar = yes
 everyone = no
 notify = no
+all-players = no
 single-player = no
-
-[remote]
-MoonlitLlama = priya@priyas-macbook.local
 ```
 
 ### Spoken names
@@ -155,7 +153,7 @@ The left side is the player name exactly as the game shows it; `--state` lists t
 | `--config FILE` | Read settings from FILE in place of `~/.config/civ6-turn-announcer/config.ini`. |
 | `--install-app`, `--uninstall-app` | macOS: put the menu bar app "Civ VI Turn Announcer" in Applications, or remove it. `--command PATH` names the command the app starts, if it is not on PATH. |
 | `--start-at-login on`, `--start-at-login off` | macOS: open the app when you log in, or stop doing so. Also a switch in the app's menu. |
-| `--remote PLAYER=HOST` | Also speak PLAYER's alerts on the Mac HOST (`user@host`) over ssh, unless PLAYER runs this program there. Repeat for each player. |
+| `--all-players` | One computer speaking for the whole room: every alert names the players ("Priya and Dave are left", "Dave is left") and none says "you". Also a switch in the menu. |
 | `--everyone` | Also report the last two and the last one after you have finished your own turn ("Priya and Dave are left", "Dave is left"). |
 | `--notify` | Also show a desktop notification. macOS only. |
 | `--state` | Print the players, which one is you, and who is still playing, then exit. |
@@ -172,7 +170,7 @@ The left side is the player name exactly as the game shows it; `--state` lists t
 | Windows | Not tested. The log folder locations and the speech command are written from documentation. Reports are welcome. |
 | Linux | Not tested. Speech uses `spd-say`, `espeak-ng`, or `espeak` if one is installed. |
 
-Also not tested: hot seat, Play by Cloud, dynamic or sequential turn modes, and games with teams. The Mac app has been run on macOS 27: its menu bar icon was seen on a screen, and each of the menu's items was pressed by a test program and did its job. `brew services` has not been tried. Speaking on other Macs (`--remote`): the turn logic is tested and the check for a player's own copy has been run both ways, but a full game with remote speech has not been run on this version.
+Also not tested: hot seat, Play by Cloud, dynamic or sequential turn modes, and games with teams. The Mac app has been run on macOS 27: its menu bar icon was seen on a screen, and each of the menu's items was pressed by a test program and did its job. `brew services` has not been tried. Speaking for all players: the turn logic is tested, but a full game has not been played with it on.
 
 If it does not find the game's logs it lists the folders it looked in. Please open an issue with the folder where your `net_message_debug.log` lives.
 

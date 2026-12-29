@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0 (2026-12-29)
+
+- **Speak for all players**: a switch in the menu, `--all-players`, or `all-players = yes` under `[options]`. For one computer that the whole room hears: every alert names the players ("Priya and Dave are left", "Dave is left"), the computer's own player included, and none says "you". Nothing passes between computers; each one's game log already records every player's turns.
+- **Removed: `--remote` and the `[remote]` section**, which made one Mac speak on the others over ssh. It needed keys and Remote Login on every Mac, gave those Macs no menu or volume, and had never been run through a full game. Starting with `--remote` now stops with a message saying what to use; a `[remote]` section is ignored with a warning.
+
 ## 0.7.0 (2026-12-29)
 
 - **Fixed: the menu bar icon never appeared on macOS 26 and later** (0.5.0 to 0.6.2). The item was made by Python, and from macOS 26 an item made by a "framework" build of Python (Homebrew's, python.org's) is not drawn: the program runs, nothing is logged, and no icon shows. The checks made for those versions pressed the menu's items by program and never looked at a screen, so they passed. The app now has a small native program of its own (`launcher.m`, compiled by `--install-app`) that shows the menu bar item; a person has seen it on macOS 27.

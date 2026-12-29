@@ -47,12 +47,17 @@ KIND_TITLES = {
 class Choices:
     """What the menu shows and changes. Every change is saved at once."""
 
-    def __init__(self, path: Path, volume: Optional[float], skip, everyone: bool):
+    def __init__(self, path: Path, volume: Optional[float], skip, everyone: bool, all_players: bool = False):
         self.path = path
         self.volume = 100.0 if volume is None else float(volume)
         self.skip = set(skip)
-        # "One player left" is only ever said with --everyone, so its switch is only shown then.
-        self.kinds = [kind for kind in KINDS if everyone or kind != ONE_LEFT]
+        self.all_players = all_players
+        # Only the kinds that can be said are shown: speaking for all players never says "Only you are left",
+        # and "One player left" is only said then or with --everyone.
+        if all_players:
+            self.kinds = [kind for kind in KINDS if kind != ONLY_YOU]
+        else:
+            self.kinds = [kind for kind in KINDS if everyone or kind != ONE_LEFT]
 
     def volume_title(self) -> str:
         return f"Volume: {round(self.volume)}%"
@@ -73,8 +78,13 @@ class Choices:
         self.save()
         return self.is_on(kind)
 
+    def toggle_all_players(self) -> bool:
+        self.all_players = not self.all_players
+        self.save()
+        return self.all_players
+
     def save(self) -> None:
-        save_menu_choices(self.path, self.volume, self.skip)
+        save_menu_choices(self.path, self.volume, self.skip, self.all_players)
 
 
 class _Size(Structure):
@@ -145,7 +155,7 @@ def _close_with_parent() -> None:
 
 def build(arguments, path: Path) -> dict:
     """Make the menu bar item and its menu. Returns the pieces, so a check can press them without a person."""
-    choices = Choices(path, arguments.volume, arguments.skip, arguments.everyone)
+    choices = Choices(path, arguments.volume, arguments.skip, arguments.everyone, arguments.all_players)
     objc = _ObjC()
     send, string = objc.send, objc.string
     objc.new("NSAutoreleasePool")
@@ -183,6 +193,12 @@ def build(arguments, path: Path) -> dict:
         except Exception as error:
             print(f"menu bar: {error}", flush=True)
 
+    def on_all_players(_self, _command, sender) -> None:
+        try:
+            send(sender, "setState:", 1 if choices.toggle_all_players() else 0, types=[c_long])
+        except Exception as error:
+            print(f"menu bar: {error}", flush=True)
+
     def on_login(_self, _command, sender) -> None:
         try:
             on = set_start_at_login(start_at_login_state() != "on")
@@ -199,6 +215,7 @@ def build(arguments, path: Path) -> dict:
         "volumeChanged:": _ACTION(on_volume),
         "kindClicked:": _ACTION(on_kind),
         "testClicked:": _ACTION(on_test),
+        "allPlayersClicked:": _ACTION(on_all_players),
         "loginClicked:": _ACTION(on_login),
         "quitClicked:": _ACTION(on_quit),
     }
@@ -258,6 +275,7 @@ def build(arguments, path: Path) -> dict:
     add_item("Say when")
     for kind in choices.kinds:
         add_item(KIND_TITLES[kind], "kindClicked:", _KIND_TAG + KINDS.index(kind), choices.is_on(kind))
+    add_item("Speak for all players", "allPlayersClicked:", on=choices.all_players)
     add_separator()
     add_item("Play a test alert", "testClicked:")
     add_separator()

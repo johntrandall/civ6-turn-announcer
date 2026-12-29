@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 MESSAGE_LOG = "net_message_debug.log"
 PLAYER_LIST_LOG = "GameCore.log"
@@ -70,7 +70,6 @@ class Event:
     kind: str  # NEW_TURN, TWO_LEFT, ONE_LEFT or ONLY_YOU
     text: str  # as shown, with in-game player names
     speech: str  # as spoken, with the spoken-name list applied
-    target: Optional[str] = None  # None: for this computer's player. A player name: for that player's computer.
 
 
 @dataclass
@@ -79,7 +78,8 @@ class Tracker:
 
     ``humans`` is the set of player numbers that are people, not computer players; only their turn state
     counts. ``everyone`` also reports the last two and the last one after this computer's player has
-    finished (by default a finished player hears nothing until the next turn). Nothing is reported for a
+    finished (by default a finished player hears nothing until the next turn). ``all_players`` is for one
+    computer speaking to a whole room: every report names the players and none says "you". Nothing is reported for a
     game with fewer than two humans unless ``single_player`` is set, so the program can be left running.
 
     The humans come from the player list in GameCore.log when the game wrote one (``humans_from_list``).
@@ -92,8 +92,8 @@ class Tracker:
     humans_from_list: bool = False
     spoken_names: dict = field(default_factory=dict)
     everyone: bool = False
+    all_players: bool = False
     single_player: bool = False
-    remote_players: set = field(default_factory=set)  # player names announced to on their own computers
     local_player: Optional[int] = None
     names: dict = field(default_factory=dict)
     active: dict = field(default_factory=dict)
@@ -101,7 +101,6 @@ class Tracker:
     _awaiting_start: set = field(default_factory=set)
     _new_turn_pending: bool = False
     _last_report: str = ""
-    _last_remote: dict = field(default_factory=dict)
 
     def label(self, player: int) -> str:
         return self.names.get(player, f"Player {player}")
@@ -162,40 +161,25 @@ class Tracker:
             if self._new_turn_pending:
                 self._new_turn_pending = False
                 self._last_report = ""
-                self._last_remote = {}
                 text = f"Turn {self.turn}" if self.turn is not None else "New turn"
-                events = [Event(NEW_TURN, text, text)]
-                for other in sorted(self.humans):
-                    if other != self.local_player and self.label(other) in self.remote_players:
-                        events.append(Event(NEW_TURN, text, text, target=self.label(other)))
-                return events
+                return [Event(NEW_TURN, text, text)]
             return []
-        return self._report_left() + self._report_remote()
-
-    def _report_remote(self) -> list:
-        """The same last-two and last-one reports, from the point of view of each remote player."""
-        still = self.still_playing()
-        if len(still) not in (1, 2):
-            return []
-        events = []
-        for player in still:
-            label = self.label(player)
-            if player == self.local_player or label not in self.remote_players:
-                continue
-            if len(still) == 1:
-                kind, message = ONLY_YOU, "Only you are left"
-            else:
-                other = still[0] if still[1] == player else still[1]
-                kind, message = TWO_LEFT, f"{self._spoken(other)} and you are left"
-            if message != self._last_remote.get(player):
-                self._last_remote[player] = message
-                events.append(Event(kind, message, message, target=label))
-        return events
+        return self._report_left()
 
     def _report_left(self) -> list:
         still = self.still_playing()
         if len(still) not in (1, 2):
             return []  # silent while three or more are playing, so the first finisher is not announced
+        if self.all_players:
+            # One computer speaking to the room: name whoever is left, this computer's player included.
+            kind = TWO_LEFT if len(still) == 2 else ONE_LEFT
+            verb = "are left" if len(still) == 2 else "is left"
+            text = f"{' and '.join(self.label(player) for player in still)} {verb}"
+            speech = f"{' and '.join(self._spoken(player) for player in still)} {verb}"
+            if text == self._last_report:
+                return []
+            self._last_report = text
+            return [Event(kind, text, speech)]
         local_is_left = self.local_player in still
         if not local_is_left and not self.everyone:
             return []
@@ -336,13 +320,14 @@ def menu_choices_path() -> Path:
 
 
 def load_menu_choices(path: Path) -> tuple:
-    """What was chosen in the menu bar: (volume, {kind: on}). A missing or unreadable file gives (None, {})."""
+    """What was chosen in the menu bar: (volume, {kind: on}, all players). Whatever was not chosen there is
+    None (or missing from the dictionary); a missing or unreadable file gives (None, {}, None)."""
     parser = configparser.ConfigParser(interpolation=None)
     try:
         with open(path, encoding="utf-8") as handle:
             parser.read_file(handle)
     except (OSError, configparser.Error):
-        return None, {}
+        return None, {}, None
     chosen = dict(parser["menu"]) if parser.has_section("menu") else {}
     try:
         volume = _volume(chosen["volume"]) if "volume" in chosen else None
@@ -353,16 +338,19 @@ def load_menu_choices(path: Path) -> tuple:
         value = chosen.get(kind_key(kind), "")
         if _truthy(value) or _falsy(value):
             kinds[kind] = _truthy(value)
-    return volume, kinds
+    everybody = chosen.get("all-players", "")
+    return volume, kinds, (_truthy(everybody) if _truthy(everybody) or _falsy(everybody) else None)
 
 
-def save_menu_choices(path: Path, volume: Optional[float], skip: Iterable[str]) -> None:
+def save_menu_choices(path: Path, volume: Optional[float], skip: Iterable[str], all_players: Optional[bool] = None) -> None:
     """Write the menu bar choices in one step, so a reader never sees half a file."""
     skip = set(skip)
     lines = ["# Chosen in the civ6-turn-announcer menu bar item. The program rewrites this file.", "[menu]"]
     if volume is not None:
         lines.append(f"volume = {volume:g}")
     lines += [f"{kind_key(kind)} = {'no' if kind in skip else 'yes'}" for kind in KINDS]
+    if all_players is not None:
+        lines.append(f"all-players = {'yes' if all_players else 'no'}")
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(path.name + ".partial")
     partial.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -372,9 +360,11 @@ def save_menu_choices(path: Path, volume: Optional[float], skip: Iterable[str]) 
 def apply_menu_choices(arguments, choices: tuple, starting: bool = False) -> None:
     """Put the menu bar choices over the settings. At the start the command line still wins; a choice made in the
     menu while the program runs wins over everything, being the latest thing the person asked for."""
-    volume, kinds = choices
+    volume, kinds, all_players = choices
     if volume is not None and not (starting and arguments.volume_given):
         arguments.volume = volume
+    if all_players is not None and not (starting and arguments.all_players_given):
+        arguments.all_players = all_players
     for kind, on in kinds.items():
         if starting and kind in arguments.skip_given:
             continue
@@ -392,7 +382,11 @@ def apply_config(arguments) -> None:
     if _falsy(options.get("menu-bar", "")):
         arguments.no_menu_bar = True
     arguments.name = list(names.items()) + list(arguments.name)
-    arguments.remote = list(remote.items()) + list(arguments.remote)
+    if remote:
+        print(f"{path}: the [remote] section is no longer used (0.8.0). See --all-players.", file=sys.stderr, flush=True)
+    arguments.all_players_given = arguments.all_players
+    if not arguments.all_players and _truthy(options.get("all-players", "")):
+        arguments.all_players = True
     if arguments.mode is None:
         mode = options.get("mode", "announce").strip().lower()
         arguments.mode = mode if mode in ("announce", "sfx", "silent") else "announce"
@@ -738,45 +732,13 @@ def notify(text: str) -> None:
         _run_detached(["osascript", "-e", f'display notification "{safe}" with title "Civilization VI"'])
 
 
-_SAFE_HOST = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.@-]*$")
-
-
-def remote_command(text: str, volume: Optional[float] = None) -> str:
-    """What runs on the other computer: speak, unless that player runs this program there themselves.
-
-    The [r] keeps the check from matching its own command line.
-    """
-    safe = _mac_speech(re.sub(r"[^A-Za-z0-9 _.,:()-]", "", text), volume)
-    return f"pgrep -f 'civ6_turn_announce[r]' >/dev/null || say '{safe}'"
-
-
-def speak_remote(host: str, text: str, volume: Optional[float] = None) -> None:
-    """Speak on another Mac over ssh, without waiting. Needs key-based Remote Login to that Mac."""
-    if not _SAFE_HOST.match(host):
-        return
-    command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
-    ssh_folder = Path.home() / ".ssh"
-    if ssh_folder.is_dir():
-        # Keep one connection open per computer, so each alert does not pay for a new login.
-        command += ["-o", "ControlMaster=auto", "-o", f"ControlPath={ssh_folder}/civ6-%C", "-o", "ControlPersist=15m"]
-    _run_detached(command + [host, remote_command(text, volume)])
-
-
 def deliver(
     event: Event,
     mode: str,
     notification: bool,
-    remote_hosts: Optional[dict] = None,
     volume: Optional[float] = None,
     skip: Iterable[str] = (),
 ) -> None:
-    if event.target is not None:
-        host = (remote_hosts or {}).get(event.target)
-        if host:
-            print(f"{time.strftime('%H:%M:%S')}  to {event.target} on {host}: {event.text}", flush=True)
-            if mode != "silent":
-                speak_remote(host, event.speech, volume)
-        return
     if event.kind in skip:
         # A kind of alert switched off on this computer: keep the line as a record, make no sound.
         print(f"{time.strftime('%H:%M:%S')}  {event.text}  (off)", flush=True)
@@ -817,6 +779,7 @@ def print_menu_state(arguments) -> int:
     for kind in KINDS:
         print(f"{kind_key(kind)}={'no' if kind in arguments.skip else 'yes'}")
     print(f"everyone={'yes' if arguments.everyone else 'no'}")
+    print(f"all-players={'yes' if arguments.all_players else 'no'}")
     print(f"mode={arguments.mode}")
     print(f"start-at-login={start_at_login_state()}")
     print(f"version={__version__}")
@@ -900,8 +863,8 @@ def new_tracker(folder: Path, arguments) -> Tracker:
         humans_from_list=bool(listed),
         spoken_names=dict(arguments.name),
         everyone=arguments.everyone,
+        all_players=arguments.all_players,
         single_player=arguments.single_player,
-        remote_players=set(dict(arguments.remote)),
     )
     if arguments.player is not None:
         tracker.local_player = arguments.player
@@ -939,6 +902,7 @@ def watch(folder: Path, arguments, tick=None) -> None:
         while True:
             if tick:
                 tick()
+            tracker.all_players = arguments.all_players  # can be switched in the menu while a game runs
             try:
                 size = os.path.getsize(path)
             except OSError:
@@ -962,7 +926,7 @@ def watch(folder: Path, arguments, tick=None) -> None:
                         tracker.humans = set()
                         tracker.humans_from_list = False
                 for event in tracker.feed(line):
-                    deliver(event, arguments.mode, arguments.notify, dict(arguments.remote), arguments.volume, arguments.skip)
+                    deliver(event, arguments.mode, arguments.notify, arguments.volume, arguments.skip)
                 if arguments.player is not None:
                     tracker.local_player = arguments.player
             time.sleep(0.25)
@@ -978,8 +942,7 @@ def replay(folder: Path, arguments) -> None:
     with open(folder / MESSAGE_LOG, "rb") as handle:
         for line in read_lines(handle):
             for event in tracker.feed(line):
-                where = f"to {event.target}: " if event.target else ""
-                print(f"{where}{event.text}    [spoken: {event.speech}]")
+                print(f"{event.text}    [spoken: {event.speech}]")
             if arguments.player is not None:
                 tracker.local_player = arguments.player
 
@@ -1012,13 +975,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="say SPOKEN in place of the in-game player name PLAYER; repeat for each player",
     )
     parser.add_argument(
-        "--remote",
-        action="append",
-        default=[],
-        type=_name_pair,
-        metavar="PLAYER=HOST",
-        help="also speak PLAYER's alerts on the Mac HOST over ssh (user@host), unless PLAYER runs this program there; repeat for each player",
+        "--all-players",
+        action="store_true",
+        help="one computer speaking for the whole room: every alert names the players (\"Priya and Dave are left\", "
+        "\"Dave is left\") and none says \"you\"",
     )
+    parser.add_argument("--remote", action="append", default=[], help=argparse.SUPPRESS)  # removed in 0.8.0
     parser.add_argument(
         "--volume",
         type=_volume,
@@ -1109,6 +1071,11 @@ def main(argv: Optional[list] = None) -> int:
         on = set_start_at_login(arguments.start_at_login == "on")
         print(f'"Start at login" is {"on" if on else "off"}.')
         return 0
+    if arguments.remote:
+        raise SystemExit(
+            "--remote was removed in 0.8.0. It spoke each player's alerts on their own Mac over ssh.\n"
+            "Run the program on each player's computer, or use --all-players on one computer in the room."
+        )
     lock = None
     if arguments.app and not arguments.menu_bar_process:
         try:

@@ -199,44 +199,33 @@ class LastPlayers(unittest.TestCase):
         self.assertEqual(texts(tracker.feed(active(0, 0))), ["Player 1 and you are left"])
 
 
-def remote_texts(events):
-    return [(event.target, event.text) for event in events if event.target]
+class AllPlayers(unittest.TestCase):
+    """One computer speaking for the whole room: everybody is named, nobody is "you"."""
 
-
-class RemotePlayers(unittest.TestCase):
-    def test_new_turn_goes_to_every_remote_player_but_not_to_you(self):
-        tracker = four_player_tracker(remote_players={"Alba", "Chidi", "Dana"})
-        events = start_turn(tracker, 12)
-        self.assertEqual(remote_texts(events), [("Alba", "Turn 12"), ("Chidi", "Turn 12")])
-        self.assertEqual([event.text for event in events if event.target is None], ["Turn 12"])
-
-    def test_last_two_and_last_one_from_each_remote_players_side(self):
-        tracker = four_player_tracker(remote_players={"Alba", "Bruno", "Chidi"}, spoken_names={"Dana": "Dee"})
-        start_turn(tracker, 12)
-        self.assertEqual(remote_texts(tracker.feed(active(1, 0))), [])  # three still playing
-        self.assertEqual(remote_texts(tracker.feed(active(3, 0))), [("Alba", "Chidi and you are left"), ("Chidi", "Alba and you are left")])
-        self.assertEqual(remote_texts(tracker.feed(active(0, 0))), [("Chidi", "Only you are left")])
-
-    def test_remote_player_hears_your_spoken_name_when_you_are_the_other_one(self):
-        tracker = four_player_tracker(remote_players={"Alba"}, spoken_names={"Dana": "Dee"})
-        start_turn(tracker, 12)
-        tracker.feed(active(1, 0))
+    def test_the_last_two_and_the_last_one_are_named(self):
+        tracker = four_player_tracker(all_players=True, spoken_names={"Dana": "Dee"})
+        self.assertEqual(texts(start_turn(tracker, 12)), ["Turn 12"])
+        self.assertEqual(tracker.feed(active(1, 0)), [])  # three still playing
+        events = tracker.feed(active(0, 0))  # Chidi and Dana (this computer's player) are left
+        self.assertEqual((kinds(events), texts(events)), ([TWO_LEFT], ["Chidi and Dana are left"]))
+        self.assertEqual(events[0].speech, "Chidi and Dee are left")
         events = tracker.feed(active(2, 0))
-        self.assertEqual(remote_texts(events), [("Alba", "Dee and you are left")])
-        self.assertEqual([event.text for event in events if event.target is None], ["Alba and you are left"])
+        self.assertEqual((kinds(events), texts(events)), ([ONE_LEFT], ["Dana is left"]))
+        self.assertEqual(events[0].speech, "Dee is left")
 
-    def test_player_without_a_remote_computer_gets_nothing(self):
-        tracker = four_player_tracker(remote_players={"Alba"})
+    def test_it_speaks_after_this_computers_player_has_finished(self):
+        tracker = four_player_tracker(all_players=True)
         start_turn(tracker, 12)
-        tracker.feed(active(0, 0))
-        tracker.feed(active(3, 0))
-        self.assertEqual(remote_texts(tracker.feed(active(1, 0))), [])  # only Chidi is left, and Chidi is not remote
+        tracker.feed(active(3, 0))  # Dana, this computer's player, finishes first
+        self.assertEqual(texts(tracker.feed(active(0, 0))), ["Bruno and Chidi are left"])
+        self.assertEqual(texts(tracker.feed(active(1, 0))), ["Chidi is left"])
 
-    def test_remote_command_speaks_only_when_no_local_copy_runs(self):
-        from civ6_turn_announcer import remote_command
+    def test_the_old_remote_option_is_refused_with_what_to_do(self):
+        from civ6_turn_announcer import main
 
-        command = remote_command("Al's turn; rm -rf $HOME `x`")
-        self.assertEqual(command, "pgrep -f 'civ6_turn_announce[r]' >/dev/null || say 'Als turn rm -rf HOME x'")
+        with self.assertRaises(SystemExit) as stopped:
+            main(["--remote", "Alba=alba@albas-mac.local"])
+        self.assertIn("--all-players", str(stopped.exception))
 
 
 class Settings(unittest.TestCase):
@@ -301,20 +290,18 @@ class Settings(unittest.TestCase):
 
 class Volume(unittest.TestCase):
     def test_no_volume_leaves_each_command_as_it_was(self):
-        from civ6_turn_announcer import remote_command, speak_command
+        from civ6_turn_announcer import speak_command
 
         self.assertEqual(speak_command("Turn 5", None, "Darwin"), ["say", "Turn 5"])
         self.assertEqual(speak_command("Turn 5", None, "Linux", "espeak"), ["espeak", "Turn 5"])
-        self.assertTrue(remote_command("Turn 5").endswith("say 'Turn 5'"))
 
     def test_volume_is_passed_to_each_kind_of_voice(self):
-        from civ6_turn_announcer import remote_command, speak_command
+        from civ6_turn_announcer import speak_command
 
         self.assertEqual(speak_command("Turn 5", 10, "Darwin"), ["say", "[[volm 0.10]] Turn 5"])
         self.assertEqual(speak_command("Turn 5", 10, "Linux", "spd-say"), ["spd-say", "-i", "-80", "Turn 5"])
         self.assertEqual(speak_command("Turn 5", 10, "Linux", "espeak-ng"), ["espeak-ng", "-a", "10", "Turn 5"])
         self.assertIn("$voice.Volume = 10; ", speak_command("Turn 5", 10, "Windows")[3])
-        self.assertTrue(remote_command("Turn 5", 10).endswith("say '[[volm 0.10]] Turn 5'"))
 
 
 class KindsOfAlert(unittest.TestCase):
@@ -361,13 +348,15 @@ class MenuBarChoices(unittest.TestCase):
             self.assertEqual(choices.volume_title(), "Volume: 10%")
             self.assertFalse(choices.toggle(TWO_LEFT))
             choices.set_volume(34.6)
-            volume, kinds = load_menu_choices(path)
-            self.assertEqual(volume, 35)
+            volume, kinds, all_players = load_menu_choices(path)
+            self.assertEqual((volume, all_players), (35, False))
             self.assertEqual(kinds, {NEW_TURN: True, TWO_LEFT: False, ONE_LEFT: True, ONLY_YOU: True})
             self.assertTrue(choices.toggle(TWO_LEFT))
             choices.set_volume(0)
-            self.assertEqual(load_menu_choices(path), (1, {kind: True for kind in kinds}))
-        self.assertEqual(load_menu_choices(path), (None, {}))
+            self.assertTrue(choices.toggle_all_players())
+            self.assertEqual(load_menu_choices(path), (1, {kind: True for kind in kinds}, True))
+            self.assertEqual(Choices(path, 10, set(), everyone=False, all_players=True).kinds, [NEW_TURN, TWO_LEFT, ONE_LEFT])
+        self.assertEqual(load_menu_choices(path), (None, {}, None))
 
     def test_menu_choices_win_over_the_file_but_not_the_command_line_at_the_start(self):
         import tempfile
@@ -395,8 +384,8 @@ class MenuBarChoices(unittest.TestCase):
                 menu_choices_path().unlink()
         self.assertEqual((from_file.volume, from_file.skip), (60, {NEW_TURN}))
         self.assertEqual((from_line.volume, from_line.skip), (40, {NEW_TURN, TWO_LEFT}))
-        apply_menu_choices(from_line, (25, {NEW_TURN: True, TWO_LEFT: True}))  # chosen while it runs
-        self.assertEqual((from_line.volume, from_line.skip), (25, set()))
+        apply_menu_choices(from_line, (25, {NEW_TURN: True, TWO_LEFT: True}, True))  # chosen while it runs
+        self.assertEqual((from_line.volume, from_line.skip, from_line.all_players), (25, set(), True))
 
     def test_menu_bar_is_not_wanted_over_ssh_or_when_switched_off(self):
         from unittest import mock

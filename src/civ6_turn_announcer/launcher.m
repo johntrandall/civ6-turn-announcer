@@ -1,8 +1,8 @@
 // Civ VI Turn Announcer: the app's own executable (macOS). Compiled when the app is installed (--install-app).
 //
 // It does two things:
-//   1. shows the menu bar item and its menu (volume, a switch for each kind of alert, a test alert,
-//      Start at login, About, Quit);
+//   1. shows the menu bar item and its menu (volume, a switch for each kind of alert, Speak for all players,
+//      a test alert, Start at login, About, Quit);
 //   2. starts the program that follows the game (Contents/Resources/launch.sh) and stays as its parent.
 //
 // Why this is not done in Python: from macOS 26, a menu bar item made by a "framework" build of Python
@@ -24,6 +24,7 @@ static NSString *const kHomepage = @"https://github.com/johntrandall/civ6-turn-a
 @property double volume;                         // percent, 1 to 100
 @property NSMutableDictionary<NSString *, NSNumber *> *kinds;  // "new-turn" -> on?
 @property NSArray<NSString *> *kindOrder;
+@property BOOL allPlayers;                       // one Mac speaking for the whole room
 @property NSMenuItem *volumeTitle;
 @property BOOL quitting;
 @end
@@ -69,6 +70,7 @@ static NSString *const kHomepage = @"https://github.com/johntrandall/civ6-turn-a
         NSNumber *on = self.kinds[kind];
         [text appendFormat:@"%@ = %@\n", kind, (on == nil || on.boolValue) ? @"yes" : @"no"];
     }
+    [text appendFormat:@"all-players = %@\n", self.allPlayers ? @"yes" : @"no"];
     NSString *folder = [NSHomeDirectory() stringByAppendingPathComponent:@".config/civ6-turn-announcer"];
     [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
     [text writeToFile:[folder stringByAppendingPathComponent:@"menu.ini"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -93,9 +95,13 @@ static NSString *const kHomepage = @"https://github.com/johntrandall/civ6-turn-a
     self.volume = state[@"volume"] ? MIN(100, MAX(1, state[@"volume"].doubleValue)) : 100;
     NSDictionary *titles = @{@"new-turn": @"New turn", @"two-left": @"Two players left",
                              @"one-left": @"One player left", @"only-you": @"Only you are left"};
-    // "One player left" is only ever said with the everyone option, so its switch is only shown then.
+    // Only the kinds that can be said are shown. Speaking for all players never says "Only you are left";
+    // "One player left" is only said then, or with the everyone option.
     BOOL everyone = [state[@"everyone"] isEqualToString:@"yes"];
-    self.kindOrder = everyone ? @[@"new-turn", @"two-left", @"one-left", @"only-you"] : @[@"new-turn", @"two-left", @"only-you"];
+    self.allPlayers = [state[@"all-players"] isEqualToString:@"yes"];
+    if (self.allPlayers) self.kindOrder = @[@"new-turn", @"two-left", @"one-left"];
+    else if (everyone) self.kindOrder = @[@"new-turn", @"two-left", @"one-left", @"only-you"];
+    else self.kindOrder = @[@"new-turn", @"two-left", @"only-you"];
     self.kinds = [NSMutableDictionary dictionary];
     for (NSString *kind in titles) self.kinds[kind] = @(![state[kind] isEqualToString:@"no"]);
 
@@ -122,6 +128,9 @@ static NSString *const kHomepage = @"https://github.com/johntrandall/civ6-turn-a
         item.representedObject = kind;
         item.state = self.kinds[kind].boolValue ? NSControlStateValueOn : NSControlStateValueOff;
     }
+    NSMenuItem *room = [self add:@"Speak for all players" to:menu action:@selector(allPlayersClicked:)];
+    room.state = self.allPlayers ? NSControlStateValueOn : NSControlStateValueOff;
+    room.toolTip = @"For one Mac that the whole room hears: every alert names the players, and none says \"you\".";
     [menu addItem:[NSMenuItem separatorItem]];
     [self add:@"Play a test alert" to:menu action:@selector(testClicked:)];
     [menu addItem:[NSMenuItem separatorItem]];
@@ -150,6 +159,12 @@ static NSString *const kHomepage = @"https://github.com/johntrandall/civ6-turn-a
     self.kinds[kind] = @(on);
     item.state = on ? NSControlStateValueOn : NSControlStateValueOff;
     [self saveChoices];
+}
+
+- (void)allPlayersClicked:(NSMenuItem *)item {
+    self.allPlayers = !self.allPlayers;
+    [self saveChoices];
+    [self buildMenu];  // the kinds of alert that can be said change with it
 }
 
 - (void)testClicked:(id)sender {
