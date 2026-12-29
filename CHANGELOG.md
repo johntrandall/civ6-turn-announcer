@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1 (2026-12-29)
+
+- Fixed: installing the app over an older copy could leave it with a broken signature, silently. A folder that had been copied or restored (Migration Assistant, Time Machine) carries Finder attributes that make signing fail. The installer now clears them and the old signature first, and says so if signing still fails.
+
 ## 0.6.0 (2026-12-29)
 
 On a Mac it is now an ordinary menu bar app that you open and quit.
@@ -7,7 +11,7 @@ On a Mac it is now an ordinary menu bar app that you open and quit.
 - `--install-app` puts "Civ VI Turn Announcer" in Applications, with an icon. Open it like any other app; opening it again does nothing; **Quit** in its menu stops it. It can be opened in the middle of a game.
 - **Start at login** is a switch in the menu (and `--start-at-login on|off`). The app switches it on the first time it runs and leaves it alone after that.
 - This replaces the login item of 0.3.0, which macOS restarted whenever it stopped. `--install-login-item` still works and now installs the app with "Start at login" on. A computer-wide `/Library/LaunchAgents` file from `--install-login-item --system` has to be deleted by hand.
-- macOS now lists the menu bar item under the app's name, not as "Python", because the app's executable is a small compiled launcher that stays in charge of the program (checked on macOS 27.2 in Control Center's own records).
+- The app's executable is a small compiled launcher that stays in charge of the program, so macOS records the app as the owner of the menu bar item (checked on macOS 27.2 in Control Center's own records, with a Python it had not seen before). Where macOS had already seen that Python show a menu bar item, System Settings, Menu Bar keeps calling it "Python".
 - The menu bar item is shown as soon as the program starts, not only once a game has been found.
 - Fixed: the volume slider's row in the menu was marked as switched off, which may have kept the slider from being dragged in 0.5.0.
 - What has been checked on macOS 27.2: installing the app, opening it twice (one copy), the first-run "Start at login", every menu item pressed through AppKit, Quit, and stopping the app from outside. The open menu has still not been looked at on a screen.

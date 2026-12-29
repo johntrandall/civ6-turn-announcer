@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 MESSAGE_LOG = "net_message_debug.log"
 PLAYER_LIST_LOG = "GameCore.log"
@@ -522,8 +522,15 @@ def write_app(app: Path, command: str) -> bool:
         partial.write_text('#!/bin/sh\nexec /bin/sh "$(dirname "$0")/../Resources/launch.sh"\n', encoding="utf-8")
     partial.chmod(0o755)
     os.replace(partial, executable)
+    # Sign the app for this Mac only. An app folder that was copied or restored (Migration Assistant, Time Machine)
+    # carries Finder attributes that make signing fail, and an older signature may be left from a version whose
+    # executable was a script: clear both first.
+    shutil.rmtree(app / "Contents" / "_CodeSignature", ignore_errors=True)
+    subprocess.run(["xattr", "-cr", str(app)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if shutil.which("codesign"):
-        subprocess.run(["codesign", "--force", "--sign", "-", str(app)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        signing = subprocess.run(["codesign", "--force", "--sign", "-", str(app)], capture_output=True, text=True)
+        if signing.returncode != 0:
+            print(f"Could not sign {app}: {signing.stderr.strip()}", file=sys.stderr)
     if os.path.exists(_LSREGISTER):
         subprocess.run([_LSREGISTER, "-f", str(app)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return compiled
