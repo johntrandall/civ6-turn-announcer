@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3 (2026-12-28)
+
+- `--volume PERCENT` (or `volume = PERCENT` under `[options]` in the settings file) sets how loud the voice and the chimes are, in percent of the computer's own volume, which is left alone. With `--remote`, the other Macs speak at the same setting. macOS tested; the Windows and Linux forms are written but not tested.
+
 ## 0.4.2 (2026-12-27)
 
 - On the computer hosting a loaded game, "you" could be taken to be the last player in the host's list of players until you made a move; the host's player list no longer counts as your own command.

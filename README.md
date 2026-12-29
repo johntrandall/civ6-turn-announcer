@@ -96,6 +96,7 @@ MoonlitLlama = Priya
 
 [options]
 mode = announce
+volume = 100
 everyone = no
 notify = no
 single-player = no
@@ -121,6 +122,7 @@ The left side is the player name exactly as the game shows it; `--state` lists t
 | `--mode announce` | Speak each alert. This is the default. |
 | `--mode sfx` | Play a short chime in place of the voice, a different one for each kind of alert. |
 | `--mode silent` | Only print the alerts in the terminal. |
+| `--volume PERCENT` | How loud the voice and the chimes are, in percent of the computer's own volume, from 1 to 100. `--volume 25` is a quarter as loud as everything else the computer plays; the computer's volume itself is not changed. The default is 100. |
 | `--name PLAYER=SPOKEN` | Say SPOKEN in place of the in-game name PLAYER. Repeat for each player. |
 | `--single-player` | Also announce turns in a game with only one human player. |
 | `--config FILE` | Read settings from FILE in place of `~/.config/civ6-turn-announcer/config.ini`. |

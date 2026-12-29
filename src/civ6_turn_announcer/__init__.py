@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
-__version__ = "0.4.2"
+__version__ = "0.4.3"
 
 MESSAGE_LOG = "net_message_debug.log"
 PLAYER_LIST_LOG = "GameCore.log"
@@ -331,6 +331,11 @@ def apply_config(arguments) -> None:
             setattr(arguments, flag, True)
     if arguments.logs is None and options.get("logs"):
         arguments.logs = options["logs"]
+    if arguments.volume is None and options.get("volume", "").strip():
+        try:
+            arguments.volume = _volume(options["volume"])
+        except argparse.ArgumentTypeError as error:
+            print(f"{path}: volume = {options['volume'].strip()} ignored: {error}", file=sys.stderr, flush=True)
 
 
 # --- macOS login item ---------------------------------------------------------------------------------
@@ -468,28 +473,57 @@ def _run_detached(command: list) -> None:
         pass
 
 
-def speak(text: str) -> None:
-    system = platform.system()
+def _volume(value: str) -> float:
+    """A loudness in percent of the computer's own volume: above 0, up to 100. A trailing % is allowed."""
+    try:
+        percent = float(str(value).strip().rstrip("%"))
+    except ValueError:
+        raise argparse.ArgumentTypeError("use a number of percent from 1 to 100, for example --volume 25")
+    if not 0 < percent <= 100:
+        raise argparse.ArgumentTypeError("use a number of percent from 1 to 100, for example --volume 25")
+    return percent
+
+
+def _mac_speech(text: str, volume: Optional[float]) -> str:
+    """The text for the Mac's say command; a volume goes in as its own speech command, ahead of the words."""
+    return text if volume is None else f"[[volm {volume / 100:.2f}]] {text}"
+
+
+def speak_command(text: str, volume: Optional[float], system: str, program: Optional[str] = None) -> list:
+    """The command that speaks text on this kind of computer. Volume is percent of the computer's own volume."""
     if system == "Darwin":
-        _run_detached(["say", text])
-    elif system == "Windows":
+        return ["say", _mac_speech(text, volume)]
+    if system == "Windows":
+        loudness = "" if volume is None else f"$voice.Volume = {round(volume)}; "
         script = (
             "Add-Type -AssemblyName System.Speech; "
-            "(New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($args[0])"
+            f"$voice = New-Object System.Speech.Synthesis.SpeechSynthesizer; {loudness}$voice.Speak($args[0])"
         )
-        _run_detached(["powershell", "-NoProfile", "-Command", script, text])
+        return ["powershell", "-NoProfile", "-Command", script, text]
+    if volume is None:
+        return [program, text]
+    if program == "spd-say":
+        return [program, "-i", str(round(volume * 2 - 100)), text]  # spd-say counts from -100 to 100
+    return [program, "-a", str(round(volume)), text]  # espeak: 100 is its normal loudness
+
+
+def speak(text: str, volume: Optional[float] = None) -> None:
+    system = platform.system()
+    if system in ("Darwin", "Windows"):
+        _run_detached(speak_command(text, volume, system))
     else:
         for program in ("spd-say", "espeak-ng", "espeak"):
             if shutil.which(program):
-                _run_detached([program, text])
+                _run_detached(speak_command(text, volume, system, program))
                 return
         sys.stdout.write("\a")
 
 
-def chime(kind: str) -> None:
+def chime(kind: str, volume: Optional[float] = None) -> None:
     system = platform.system()
     if system == "Darwin":
-        _run_detached(["afplay", f"/System/Library/Sounds/{_MAC_SOUNDS.get(kind, 'Glass')}.aiff"])
+        loudness = [] if volume is None else ["-v", f"{volume / 100:.2f}"]
+        _run_detached(["afplay"] + loudness + [f"/System/Library/Sounds/{_MAC_SOUNDS.get(kind, 'Glass')}.aiff"])
     elif system == "Windows":
         import winsound  # only exists on Windows
 
@@ -509,16 +543,16 @@ def notify(text: str) -> None:
 _SAFE_HOST = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.@-]*$")
 
 
-def remote_command(text: str) -> str:
+def remote_command(text: str, volume: Optional[float] = None) -> str:
     """What runs on the other computer: speak, unless that player runs this program there themselves.
 
     The [r] keeps the check from matching its own command line.
     """
-    safe = re.sub(r"[^A-Za-z0-9 _.,:()-]", "", text)
+    safe = _mac_speech(re.sub(r"[^A-Za-z0-9 _.,:()-]", "", text), volume)
     return f"pgrep -f 'civ6_turn_announce[r]' >/dev/null || say '{safe}'"
 
 
-def speak_remote(host: str, text: str) -> None:
+def speak_remote(host: str, text: str, volume: Optional[float] = None) -> None:
     """Speak on another Mac over ssh, without waiting. Needs key-based Remote Login to that Mac."""
     if not _SAFE_HOST.match(host):
         return
@@ -527,22 +561,24 @@ def speak_remote(host: str, text: str) -> None:
     if ssh_folder.is_dir():
         # Keep one connection open per computer, so each alert does not pay for a new login.
         command += ["-o", "ControlMaster=auto", "-o", f"ControlPath={ssh_folder}/civ6-%C", "-o", "ControlPersist=15m"]
-    _run_detached(command + [host, remote_command(text)])
+    _run_detached(command + [host, remote_command(text, volume)])
 
 
-def deliver(event: Event, mode: str, notification: bool, remote_hosts: Optional[dict] = None) -> None:
+def deliver(
+    event: Event, mode: str, notification: bool, remote_hosts: Optional[dict] = None, volume: Optional[float] = None
+) -> None:
     if event.target is not None:
         host = (remote_hosts or {}).get(event.target)
         if host:
             print(f"{time.strftime('%H:%M:%S')}  to {event.target} on {host}: {event.text}", flush=True)
             if mode != "silent":
-                speak_remote(host, event.speech)
+                speak_remote(host, event.speech, volume)
         return
     print(f"{time.strftime('%H:%M:%S')}  {event.text}", flush=True)
     if mode == "announce":
-        speak(event.speech)
+        speak(event.speech, volume)
     elif mode == "sfx":
-        chime(event.kind)
+        chime(event.kind, volume)
     if notification:
         notify(event.text)
 
@@ -630,7 +666,7 @@ def watch(folder: Path, arguments) -> None:
                         tracker.humans = set()
                         tracker.humans_from_list = False
                 for event in tracker.feed(line):
-                    deliver(event, arguments.mode, arguments.notify, dict(arguments.remote))
+                    deliver(event, arguments.mode, arguments.notify, dict(arguments.remote), arguments.volume)
                 if arguments.player is not None:
                     tracker.local_player = arguments.player
             time.sleep(0.25)
@@ -688,6 +724,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="also speak PLAYER's alerts on the Mac HOST over ssh (user@host), unless PLAYER runs this program there; repeat for each player",
     )
     parser.add_argument(
+        "--volume",
+        type=_volume,
+        default=None,
+        metavar="PERCENT",
+        help="how loud the voice and the chimes are, in percent of the computer's own volume, 1 to 100 (default: 100)",
+    )
+    parser.add_argument(
         "--everyone",
         action="store_true",
         help="also report the last two and the last one after you have finished your own turn",
@@ -737,7 +780,7 @@ def main(argv: Optional[list] = None) -> int:
         return uninstall_login_item(arguments.system)
     apply_config(arguments)
     if arguments.test:
-        deliver(Event(NEW_TURN, "Test alert", "Test alert"), arguments.mode, arguments.notify)
+        deliver(Event(NEW_TURN, "Test alert", "Test alert"), arguments.mode, arguments.notify, volume=arguments.volume)
         return 0
     if not (arguments.state or arguments.replay):
         watch(wait_for_log_folder(arguments.logs), arguments)

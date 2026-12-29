@@ -248,6 +248,50 @@ class Settings(unittest.TestCase):
         self.assertEqual(dict(arguments.name), {"Alba": "Allie"})
         self.assertTrue(arguments.everyone)
 
+    def test_volume_comes_from_the_file_and_the_command_line_wins(self):
+        import tempfile
+
+        from civ6_turn_announcer import apply_config, build_parser
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.ini"
+            path.write_text("[options]\nvolume = 10\n", encoding="utf-8")
+            from_file = build_parser().parse_args(["--config", str(path)])
+            apply_config(from_file)
+            from_line = build_parser().parse_args(["--config", str(path), "--volume", "40%"])
+            apply_config(from_line)
+            path.write_text("[options]\nvolume = loud\n", encoding="utf-8")
+            mistyped = build_parser().parse_args(["--config", str(path)])
+            apply_config(mistyped)
+        self.assertEqual(from_file.volume, 10)
+        self.assertEqual(from_line.volume, 40)
+        self.assertIsNone(mistyped.volume)
+
+    def test_volume_outside_1_to_100_is_refused(self):
+        from civ6_turn_announcer import build_parser
+
+        for value in ("0", "150", "-5", "quiet"):
+            with self.assertRaises(SystemExit):
+                build_parser().parse_args(["--volume", value])
+
+
+class Volume(unittest.TestCase):
+    def test_no_volume_leaves_each_command_as_it_was(self):
+        from civ6_turn_announcer import remote_command, speak_command
+
+        self.assertEqual(speak_command("Turn 5", None, "Darwin"), ["say", "Turn 5"])
+        self.assertEqual(speak_command("Turn 5", None, "Linux", "espeak"), ["espeak", "Turn 5"])
+        self.assertTrue(remote_command("Turn 5").endswith("say 'Turn 5'"))
+
+    def test_volume_is_passed_to_each_kind_of_voice(self):
+        from civ6_turn_announcer import remote_command, speak_command
+
+        self.assertEqual(speak_command("Turn 5", 10, "Darwin"), ["say", "[[volm 0.10]] Turn 5"])
+        self.assertEqual(speak_command("Turn 5", 10, "Linux", "spd-say"), ["spd-say", "-i", "-80", "Turn 5"])
+        self.assertEqual(speak_command("Turn 5", 10, "Linux", "espeak-ng"), ["espeak-ng", "-a", "10", "Turn 5"])
+        self.assertIn("$voice.Volume = 10; ", speak_command("Turn 5", 10, "Windows")[3])
+        self.assertTrue(remote_command("Turn 5", 10).endswith("say '[[volm 0.10]] Turn 5'"))
+
 
 class LoginItem(unittest.TestCase):
     def test_files_name_the_bundle_and_start_the_command(self):
