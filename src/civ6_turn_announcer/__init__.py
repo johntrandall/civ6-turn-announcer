@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
-__version__ = "0.4.3"
+__version__ = "0.5.0"
 
 MESSAGE_LOG = "net_message_debug.log"
 PLAYER_LIST_LOG = "GameCore.log"
@@ -55,6 +55,12 @@ NEW_TURN = "new_turn"
 TWO_LEFT = "two_left"
 ONE_LEFT = "one_left"
 ONLY_YOU = "only_you"
+KINDS = (NEW_TURN, TWO_LEFT, ONE_LEFT, ONLY_YOU)
+
+
+def kind_key(kind: str) -> str:
+    """The name of a kind of alert on the command line and in the settings files: new-turn, two-left, ..."""
+    return kind.replace("_", "-")
 
 
 @dataclass(frozen=True)
@@ -317,10 +323,71 @@ def _truthy(value: str) -> bool:
     return value.strip().lower() in ("1", "yes", "true", "on")
 
 
+def _falsy(value: str) -> bool:
+    return value.strip().lower() in ("0", "no", "false", "off")
+
+
+def menu_choices_path() -> Path:
+    """Where the menu bar item keeps what was chosen there. Written by the program, not by hand."""
+    return Path.home() / ".config" / "civ6-turn-announcer" / "menu.ini"
+
+
+def load_menu_choices(path: Path) -> tuple:
+    """What was chosen in the menu bar: (volume, {kind: on}). A missing or unreadable file gives (None, {})."""
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            parser.read_file(handle)
+    except (OSError, configparser.Error):
+        return None, {}
+    chosen = dict(parser["menu"]) if parser.has_section("menu") else {}
+    try:
+        volume = _volume(chosen["volume"]) if "volume" in chosen else None
+    except argparse.ArgumentTypeError:
+        volume = None
+    kinds = {}
+    for kind in KINDS:
+        value = chosen.get(kind_key(kind), "")
+        if _truthy(value) or _falsy(value):
+            kinds[kind] = _truthy(value)
+    return volume, kinds
+
+
+def save_menu_choices(path: Path, volume: Optional[float], skip: Iterable[str]) -> None:
+    """Write the menu bar choices in one step, so a reader never sees half a file."""
+    skip = set(skip)
+    lines = ["# Chosen in the civ6-turn-announcer menu bar item. The program rewrites this file.", "[menu]"]
+    if volume is not None:
+        lines.append(f"volume = {volume:g}")
+    lines += [f"{kind_key(kind)} = {'no' if kind in skip else 'yes'}" for kind in KINDS]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(path.name + ".partial")
+    partial.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(partial, path)
+
+
+def apply_menu_choices(arguments, choices: tuple, starting: bool = False) -> None:
+    """Put the menu bar choices over the settings. At the start the command line still wins; a choice made in the
+    menu while the program runs wins over everything, being the latest thing the person asked for."""
+    volume, kinds = choices
+    if volume is not None and not (starting and arguments.volume_given):
+        arguments.volume = volume
+    for kind, on in kinds.items():
+        if starting and kind in arguments.skip_given:
+            continue
+        (arguments.skip.discard if on else arguments.skip.add)(kind)
+
+
 def apply_config(arguments) -> None:
     """Fill in whatever the command line left unset from the settings file. The command line wins."""
     path = Path(arguments.config).expanduser() if arguments.config else default_config_path()
     names, options, remote = load_config(path)
+    arguments.volume_given = arguments.volume is not None
+    arguments.skip_given = {kind for kind in KINDS if kind_key(kind) in arguments.skip}
+    arguments.skip = set(arguments.skip_given)
+    arguments.skip.update(kind for kind in KINDS if _falsy(options.get(kind_key(kind), "")))
+    if _falsy(options.get("menu-bar", "")):
+        arguments.no_menu_bar = True
     arguments.name = list(names.items()) + list(arguments.name)
     arguments.remote = list(remote.items()) + list(arguments.remote)
     if arguments.mode is None:
@@ -336,6 +403,7 @@ def apply_config(arguments) -> None:
             arguments.volume = _volume(options["volume"])
         except argparse.ArgumentTypeError as error:
             print(f"{path}: volume = {options['volume'].strip()} ignored: {error}", file=sys.stderr, flush=True)
+    apply_menu_choices(arguments, load_menu_choices(menu_choices_path()), starting=True)
 
 
 # --- macOS login item ---------------------------------------------------------------------------------
@@ -565,7 +633,12 @@ def speak_remote(host: str, text: str, volume: Optional[float] = None) -> None:
 
 
 def deliver(
-    event: Event, mode: str, notification: bool, remote_hosts: Optional[dict] = None, volume: Optional[float] = None
+    event: Event,
+    mode: str,
+    notification: bool,
+    remote_hosts: Optional[dict] = None,
+    volume: Optional[float] = None,
+    skip: Iterable[str] = (),
 ) -> None:
     if event.target is not None:
         host = (remote_hosts or {}).get(event.target)
@@ -574,6 +647,10 @@ def deliver(
             if mode != "silent":
                 speak_remote(host, event.speech, volume)
         return
+    if event.kind in skip:
+        # A kind of alert switched off on this computer: keep the line as a record, make no sound.
+        print(f"{time.strftime('%H:%M:%S')}  {event.text}  (off)", flush=True)
+        return
     print(f"{time.strftime('%H:%M:%S')}  {event.text}", flush=True)
     if mode == "announce":
         speak(event.speech, volume)
@@ -581,6 +658,61 @@ def deliver(
         chime(event.kind, volume)
     if notification:
         notify(event.text)
+
+
+# --- the menu bar item (macOS) ------------------------------------------------------------------------
+
+
+def wants_menu_bar(arguments) -> bool:
+    """A menu bar item needs a Mac with somebody at its screen; over ssh there is no menu bar to put it in."""
+    return platform.system() == "Darwin" and not arguments.no_menu_bar and "SSH_CONNECTION" not in os.environ
+
+
+class MenuBar:
+    """Keeps the menu bar item running and picks up what is chosen there.
+
+    The item is a second process: it is drawn through the system's own libraries, and a fault in that
+    code must not be able to stop the alerts. It writes each choice to a small file; this side reads it.
+    """
+
+    def __init__(self, arguments, command_line: list):
+        self.arguments = arguments
+        self.command = [sys.executable, "-m", "civ6_turn_announcer", *command_line, "--menu-bar-process"]
+        self.path = menu_choices_path()
+        self.process = None
+        self.starts = 0
+        self.last_start = 0.0
+        self.seen = self._stamp()
+
+    def _stamp(self) -> Optional[int]:
+        try:
+            return os.stat(self.path).st_mtime_ns
+        except OSError:
+            return None
+
+    def poll(self) -> None:
+        now = time.monotonic()
+        if (self.process is None or self.process.poll() is not None) and self.starts < 5:
+            if self.starts == 0 or now - self.last_start > 60:
+                self.starts += 1
+                self.last_start = now
+                try:
+                    # The open pipe is how the item notices this program has gone: it then closes itself.
+                    self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE)
+                except OSError:
+                    self.process = None
+        stamp = self._stamp()
+        if stamp != self.seen:
+            self.seen = stamp
+            if stamp is not None:
+                apply_menu_choices(self.arguments, load_menu_choices(self.path))
+                volume = "full" if self.arguments.volume is None else f"{self.arguments.volume:g}%"
+                off = ", ".join(kind_key(kind) for kind in KINDS if kind in self.arguments.skip) or "none"
+                print(f"{time.strftime('%H:%M:%S')}  menu bar: volume {volume}; alerts off: {off}", flush=True)
+
+    def stop(self) -> None:
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
 
 
 # --- following the log --------------------------------------------------------------------------------
@@ -641,8 +773,11 @@ def watch(folder: Path, arguments) -> None:
     print(f"Watching {path}")
     print(describe(tracker))
     print("Stop with Ctrl+C.", flush=True)
+    menu_bar = MenuBar(arguments, arguments.command_line) if wants_menu_bar(arguments) else None
     try:
         while True:
+            if menu_bar:
+                menu_bar.poll()
             try:
                 size = os.path.getsize(path)
             except OSError:
@@ -666,7 +801,7 @@ def watch(folder: Path, arguments) -> None:
                         tracker.humans = set()
                         tracker.humans_from_list = False
                 for event in tracker.feed(line):
-                    deliver(event, arguments.mode, arguments.notify, dict(arguments.remote), arguments.volume)
+                    deliver(event, arguments.mode, arguments.notify, dict(arguments.remote), arguments.volume, arguments.skip)
                 if arguments.player is not None:
                     tracker.local_player = arguments.player
             time.sleep(0.25)
@@ -674,6 +809,8 @@ def watch(folder: Path, arguments) -> None:
         print()
     finally:
         handle.close()
+        if menu_bar:
+            menu_bar.stop()
 
 
 def replay(folder: Path, arguments) -> None:
@@ -731,6 +868,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="how loud the voice and the chimes are, in percent of the computer's own volume, 1 to 100 (default: 100)",
     )
     parser.add_argument(
+        "--skip",
+        action="append",
+        default=[],
+        choices=[kind_key(kind) for kind in KINDS],
+        metavar="KIND",
+        help="leave out one kind of alert: new-turn, two-left, one-left or only-you; repeat for more",
+    )
+    parser.add_argument(
+        "--no-menu-bar",
+        action="store_true",
+        help="macOS: do not show the menu bar item that sets the volume and switches kinds of alert on and off",
+    )
+    parser.add_argument("--menu-bar-process", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(
         "--everyone",
         action="store_true",
         help="also report the last two and the last one after you have finished your own turn",
@@ -773,12 +924,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[list] = None) -> int:
-    arguments = build_parser().parse_args(argv)
+    command_line = list(sys.argv[1:] if argv is None else argv)
+    arguments = build_parser().parse_args(command_line)
+    arguments.command_line = command_line
     if arguments.install_login_item:
         return install_login_item(arguments.system, arguments.command)
     if arguments.uninstall_login_item:
         return uninstall_login_item(arguments.system)
     apply_config(arguments)
+    if arguments.menu_bar_process:
+        from civ6_turn_announcer import _menubar
+
+        return _menubar.run(arguments, menu_choices_path())
     if arguments.test:
         deliver(Event(NEW_TURN, "Test alert", "Test alert"), arguments.mode, arguments.notify, volume=arguments.volume)
         return 0

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 (2026-12-28)
+
+- macOS: a menu bar item with a volume slider, a switch for each kind of alert, and a test alert. A change takes effect at once and is kept in `~/.config/civ6-turn-announcer/menu.ini`. It is drawn with the system's own libraries through the Python standard library, so there is still nothing else to install. `--no-menu-bar` (or `menu-bar = no`) leaves it out.
+- Each kind of alert can be switched off: `--skip new-turn`, `--skip two-left`, `--skip one-left`, `--skip only-you`, or `new-turn = no` and so on under `[options]`. An alert that is off is still printed, marked "(off)".
+- What has been checked: the menu's switches and slider were pressed through AppKit on macOS 27 and each saved its choice; the running program picked the change up; the slider row was drawn off screen and looked at. The open menu has not yet been looked at on a screen.
+
 ## 0.4.3 (2026-12-28)
 
 - `--volume PERCENT` (or `volume = PERCENT` under `[options]` in the settings file) sets how loud the voice and the chimes are, in percent of the computer's own volume, which is left alone. With `--remote`, the other Macs speak at the same setting. macOS tested; the Windows and Linux forms are written but not tested.

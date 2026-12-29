@@ -70,6 +70,18 @@ What that installs: a very small app, `~/Applications/Civ VI Turn Announcer.app`
 
 `brew services start johntrandall/tap/civ6-turn-announcer` also works, without the named Login Items entry.
 
+### Menu bar item (macOS)
+
+While it runs on a Mac, a megaphone icon sits in the menu bar. Its menu has:
+
+- a **volume slider**, from 1 to 100 percent of the computer's own volume;
+- a switch for **each kind of alert**: New turn, Two players left, Only you are left (and One player left, when `--everyone` is on);
+- **Play a test alert**, to hear the current volume.
+
+A change takes effect at once and is remembered in `~/.config/civ6-turn-announcer/menu.ini`, which the program writes itself. What you choose in the menu wins over the settings file. At the start, an option given on the command line still wins over an earlier menu choice.
+
+To run without the icon, give `--no-menu-bar` or put `menu-bar = no` under `[options]`. It is not shown over ssh, where there is no menu bar to put it in. If you use a menu bar manager (Bartender, Ice, Thaw), a new icon may start out in its hidden section.
+
 ### One Mac for the whole household
 
 One Mac that is in the game can speak for everybody. It already knows every player's turn state, so it sends each player's alerts to that player's own Mac over the local network.
@@ -97,6 +109,11 @@ MoonlitLlama = Priya
 [options]
 mode = announce
 volume = 100
+new-turn = yes
+two-left = yes
+one-left = yes
+only-you = yes
+menu-bar = yes
 everyone = no
 notify = no
 single-player = no
@@ -123,6 +140,8 @@ The left side is the player name exactly as the game shows it; `--state` lists t
 | `--mode sfx` | Play a short chime in place of the voice, a different one for each kind of alert. |
 | `--mode silent` | Only print the alerts in the terminal. |
 | `--volume PERCENT` | How loud the voice and the chimes are, in percent of the computer's own volume, from 1 to 100. `--volume 25` is a quarter as loud as everything else the computer plays; the computer's volume itself is not changed. The default is 100. |
+| `--skip KIND` | Leave out one kind of alert: `new-turn`, `two-left`, `one-left`, or `only-you`. Repeat for more. The alert is still printed, marked "(off)". |
+| `--no-menu-bar` | macOS: do not show the [menu bar item](#menu-bar-item-macos). |
 | `--name PLAYER=SPOKEN` | Say SPOKEN in place of the in-game name PLAYER. Repeat for each player. |
 | `--single-player` | Also announce turns in a game with only one human player. |
 | `--config FILE` | Read settings from FILE in place of `~/.config/civ6-turn-announcer/config.ini`. |

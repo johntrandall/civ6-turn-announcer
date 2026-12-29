@@ -57,6 +57,30 @@ def start_turn(tracker, number, players=(0, 1, 2, 3), computer_players=(4, 5)):
     return events
 
 
+_HOME = None
+
+
+def setUpModule():
+    """Give the tests a home folder of their own, so a menu bar choice on this computer cannot change a result."""
+    global _HOME
+    import os
+    import tempfile
+
+    _HOME = (tempfile.TemporaryDirectory(), os.environ.get("HOME"))
+    os.environ["HOME"] = _HOME[0].name
+
+
+def tearDownModule():
+    import os
+
+    folder, before = _HOME
+    if before is None:
+        os.environ.pop("HOME", None)
+    else:
+        os.environ["HOME"] = before
+    folder.cleanup()
+
+
 def four_player_tracker(**options):
     tracker = Tracker(humans={0, 1, 2, 3}, **options)
     for player, name in enumerate(["Alba", "Bruno", "Chidi", "Dana"]):
@@ -291,6 +315,104 @@ class Volume(unittest.TestCase):
         self.assertEqual(speak_command("Turn 5", 10, "Linux", "espeak-ng"), ["espeak-ng", "-a", "10", "Turn 5"])
         self.assertIn("$voice.Volume = 10; ", speak_command("Turn 5", 10, "Windows")[3])
         self.assertTrue(remote_command("Turn 5", 10).endswith("say '[[volm 0.10]] Turn 5'"))
+
+
+class KindsOfAlert(unittest.TestCase):
+    def test_a_kind_switched_off_makes_no_sound(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        import civ6_turn_announcer as program
+
+        event = program.Event(program.TWO_LEFT, "Alba and you are left", "Alba and you are left")
+        with mock.patch.object(program, "speak") as speak, contextlib.redirect_stdout(io.StringIO()) as printed:
+            program.deliver(event, "announce", False, skip={program.TWO_LEFT})
+            self.assertFalse(speak.called)
+            self.assertIn("(off)", printed.getvalue())
+            program.deliver(event, "announce", False, volume=10, skip={program.NEW_TURN})
+            speak.assert_called_once_with("Alba and you are left", 10)
+
+    def test_kinds_are_switched_off_on_the_command_line_and_in_the_file(self):
+        import tempfile
+
+        from civ6_turn_announcer import NEW_TURN, ONLY_YOU, apply_config, build_parser
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.ini"
+            path.write_text("[options]\nonly-you = no\ntwo-left = yes\nmenu-bar = no\n", encoding="utf-8")
+            arguments = build_parser().parse_args(["--config", str(path), "--skip", "new-turn"])
+            apply_config(arguments)
+        self.assertEqual(arguments.skip, {NEW_TURN, ONLY_YOU})
+        self.assertTrue(arguments.no_menu_bar)
+
+
+class MenuBarChoices(unittest.TestCase):
+    def test_choices_are_saved_and_read_back(self):
+        import tempfile
+
+        from civ6_turn_announcer import NEW_TURN, ONE_LEFT, ONLY_YOU, TWO_LEFT, load_menu_choices
+        from civ6_turn_announcer._menubar import Choices
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sub" / "menu.ini"
+            choices = Choices(path, 10, set(), everyone=False)
+            self.assertEqual(choices.kinds, [NEW_TURN, TWO_LEFT, ONLY_YOU])
+            self.assertEqual(choices.volume_title(), "Volume: 10%")
+            self.assertFalse(choices.toggle(TWO_LEFT))
+            choices.set_volume(34.6)
+            volume, kinds = load_menu_choices(path)
+            self.assertEqual(volume, 35)
+            self.assertEqual(kinds, {NEW_TURN: True, TWO_LEFT: False, ONE_LEFT: True, ONLY_YOU: True})
+            self.assertTrue(choices.toggle(TWO_LEFT))
+            choices.set_volume(0)
+            self.assertEqual(load_menu_choices(path), (1, {kind: True for kind in kinds}))
+        self.assertEqual(load_menu_choices(path), (None, {}))
+
+    def test_menu_choices_win_over_the_file_but_not_the_command_line_at_the_start(self):
+        import tempfile
+
+        from civ6_turn_announcer import (
+            NEW_TURN,
+            TWO_LEFT,
+            apply_config,
+            apply_menu_choices,
+            build_parser,
+            menu_choices_path,
+            save_menu_choices,
+        )
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.ini"
+            path.write_text("[options]\nvolume = 10\ntwo-left = no\n", encoding="utf-8")
+            save_menu_choices(menu_choices_path(), 60, {NEW_TURN})
+            try:
+                from_file = build_parser().parse_args(["--config", str(path)])
+                apply_config(from_file)
+                from_line = build_parser().parse_args(["--config", str(path), "--volume", "40", "--skip", "two-left"])
+                apply_config(from_line)
+            finally:
+                menu_choices_path().unlink()
+        self.assertEqual((from_file.volume, from_file.skip), (60, {NEW_TURN}))
+        self.assertEqual((from_line.volume, from_line.skip), (40, {NEW_TURN, TWO_LEFT}))
+        apply_menu_choices(from_line, (25, {NEW_TURN: True, TWO_LEFT: True}))  # chosen while it runs
+        self.assertEqual((from_line.volume, from_line.skip), (25, set()))
+
+    def test_menu_bar_is_not_wanted_over_ssh_or_when_switched_off(self):
+        from unittest import mock
+
+        import civ6_turn_announcer as program
+
+        arguments = program.build_parser().parse_args([])
+        with mock.patch.object(program.platform, "system", return_value="Darwin"):
+            with mock.patch.dict(program.os.environ, {}, clear=True):
+                self.assertTrue(program.wants_menu_bar(arguments))
+            with mock.patch.dict(program.os.environ, {"SSH_CONNECTION": "x"}):
+                self.assertFalse(program.wants_menu_bar(arguments))
+        arguments = program.build_parser().parse_args(["--no-menu-bar"])
+        with mock.patch.object(program.platform, "system", return_value="Darwin"):
+            with mock.patch.dict(program.os.environ, {}, clear=True):
+                self.assertFalse(program.wants_menu_bar(arguments))
 
 
 class LoginItem(unittest.TestCase):
