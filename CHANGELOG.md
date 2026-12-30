@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1 (2026-12-29)
+
+- **Fixed: the program stopped when the game started** (0.6.0 to 0.8.0). Civilization VI removes its log files when it starts and writes `net_message_debug.log` again when a game begins. On the pass after the file went, the program tried to open it again and ended with `FileNotFoundError`; the menu bar item went with it, and nothing brought it back until the next login. It now keeps running and starts over with the new log when it appears. Before 0.6.0 a launch agent restarted the program, which hid this.
+
 ## 0.8.0 (2026-12-29)
 
 - **Speak for all players**: a switch in the menu, `--all-players`, or `all-players = yes` under `[options]`. For one computer that the whole room hears: every alert names the players ("Priya and Dave are left", "Dave is left"), the computer's own player included, and none says "you". Nothing passes between computers; each one's game log already records every player's turns.

@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
-__version__ = "0.8.0"
+__version__ = "0.8.1"
 
 MESSAGE_LOG = "net_message_debug.log"
 PLAYER_LIST_LOG = "GameCore.log"
@@ -893,8 +893,16 @@ def describe(tracker: Tracker) -> str:
 def watch(folder: Path, arguments, tick=None) -> None:
     path = folder / MESSAGE_LOG
     tracker = new_tracker(folder, arguments)
-    handle = open(path, "rb")
+    while True:
+        try:
+            handle = open(path, "rb")
+            break
+        except OSError:  # removed between being found and being opened: the game clears its logs when it starts
+            if tick:
+                tick()
+            time.sleep(0.25)
     catch_up(handle, tracker, arguments.player)
+    gone = False
     print(f"Watching {path}")
     print(describe(tracker))
     print("Stop with Ctrl+C.", flush=True)
@@ -906,13 +914,22 @@ def watch(folder: Path, arguments, tick=None) -> None:
             try:
                 size = os.path.getsize(path)
             except OSError:
-                size = 0
-            if size < handle.tell():
+                # The game removes its logs when it starts and writes this one again when a game begins, which
+                # can be minutes later. Keep running and wait for it (0.6.0 to 0.8.0 stopped here with an error).
+                size = None
+                gone = True
+            if size is not None and (gone or size < handle.tell()):
                 # The game started again and began a new log: forget everything and start over.
-                handle.close()
-                handle = open(path, "rb")
-                tracker = new_tracker(folder, arguments)
-                catch_up(handle, tracker, arguments.player)
+                try:
+                    fresh = open(path, "rb")
+                except OSError:
+                    fresh = None  # gone again before it could be opened; try on the next pass
+                if fresh is not None:
+                    handle.close()
+                    handle = fresh
+                    gone = False
+                    tracker = new_tracker(folder, arguments)
+                    catch_up(handle, tracker, arguments.player)
             for line in read_lines(handle):
                 if not tracker.humans or _END_OF_TURN in line:
                     # The player list is written once the game is set up, after this program may have started.

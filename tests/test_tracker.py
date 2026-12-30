@@ -624,5 +624,65 @@ class ResumedSave(unittest.TestCase):
         self.assertEqual(tracker.humans, {0, 1})
 
 
+class LogRemovedWhileWatching(unittest.TestCase):
+    """The game removes its logs when it starts, and writes the message log again when a game begins."""
+
+    def test_watch_waits_for_a_removed_log_and_starts_over_when_it_returns(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        import civ6_turn_announcer as program
+
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            log = folder / program.MESSAGE_LOG
+            log.write_text(active(0, 1) + "\n" + active(1, 1) + "\n")
+            arguments = program.build_parser().parse_args(["--config", "/nonexistent", "--mode", "silent"])
+            passes = []
+
+            def tick():
+                passes.append(1)
+                if len(passes) == 2:
+                    os.remove(log)  # the game starts
+                elif len(passes) == 5:
+                    log.write_text(active(0, 1) + "\n")  # a game begins: a new, shorter log
+                elif len(passes) == 8:
+                    raise KeyboardInterrupt
+
+            with mock.patch.object(program, "new_tracker", wraps=program.new_tracker) as made, \
+                    mock.patch.object(program.time, "sleep"), mock.patch("builtins.print"):
+                program.watch(folder, arguments, tick)  # 0.6.0 to 0.8.0: FileNotFoundError on the pass after removal
+            self.assertEqual(made.call_count, 2)  # once at the start, once for the new log
+
+    def test_watch_starts_over_when_the_new_log_is_already_longer_than_the_old_one(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        import civ6_turn_announcer as program
+
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            log = folder / program.MESSAGE_LOG
+            log.write_text(active(0, 1) + "\n")
+            arguments = program.build_parser().parse_args(["--config", "/nonexistent", "--mode", "silent"])
+            passes = []
+
+            def tick():
+                passes.append(1)
+                if len(passes) == 2:
+                    os.remove(log)
+                elif len(passes) == 4:
+                    log.write_text((active(0, 1) + "\n") * 5)
+                elif len(passes) == 7:
+                    raise KeyboardInterrupt
+
+            with mock.patch.object(program, "new_tracker", wraps=program.new_tracker) as made, \
+                    mock.patch.object(program.time, "sleep"), mock.patch("builtins.print"):
+                program.watch(folder, arguments, tick)
+            self.assertEqual(made.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
